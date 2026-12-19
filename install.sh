@@ -53,9 +53,9 @@ install_theme() {
 
 install() {
   local archive=${CLAVE_FROM:-}
-  local tmp
-  tmp=$(mktemp -d "${TMPDIR:-/tmp}/clave.XXXXXX")
-  trap 'rm -rf "$tmp"' EXIT
+  SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/clave.XXXXXX")
+  trap 'rm -rf "${SCRATCH:-}"' EXIT
+  local tmp=$SCRATCH
 
   if [ -n "$archive" ]; then
     [ -f "$archive" ] || die "no such file: $archive"
@@ -84,7 +84,7 @@ install() {
   if [ -e "$DEST" ] && ! owned; then
     die "$DEST exists and was not created by this installer; move it away or set CLAVE_FRONTEND_DIR"
   fi
-  mkdir -p "$DEST"
+  mkdir -p "$STATE"
   [ -f "$MARKER" ] || echo "This folder is managed by the Clave installer. It may be replaced." >"$MARKER"
 
   unzip -q -o "$archive" -d "$DEST"
