@@ -5,6 +5,8 @@ can reach without opening a dialog, the context window in the composer where you
 actually look, a structural layer that replaces shadows with rules, and an OLED
 theme to go with it.
 
+![Clave on a thread: the project and the machine in the sidebar, the conversation, and the context meter in the composer](assets/clave-thread.png)
+
 Built from T3 Code `v0.1.17-nightly.20261214.6235` with the picker redesign by
 [@Deepusleepy](https://github.com/Deepusleepy/t3code/tree/feat/model-picker-redesign),
 then changed by [0xVirlx](https://github.com/0xVirlx). MIT, same as upstream.
@@ -61,8 +63,14 @@ depend on the theme.
 choosing how hard it thinks are one gesture instead of two. Permissions are a
 slider in the same place, with their tone visible and able to stay open.
 
+![The picker in the composer: providers, models, the effort slider for the chosen one, and permissions](assets/clave-picker.png)
+
 **Context, in view.** `ctx ▬▬▬▬ 71%` sits in the composer footer, left of the
-controls. A 3px rule fills as the conversation eats the window, the percentage is
+controls.
+
+![The composer footer: context bar and percentage beside the model](assets/clave-context.png)
+
+A 3px rule fills as the conversation eats the window, the percentage is
 tabular so it does not jump, and the auto-compaction threshold is marked with a
 1px tick on the track. Hovering prints used tokens, window size and threshold.
 None of these numbers are new: the same `ContextWindowSnapshot` feeds the thread
