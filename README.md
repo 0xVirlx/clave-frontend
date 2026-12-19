@@ -77,6 +77,14 @@ None of these numbers are new: the same `ContextWindowSnapshot` feeds the thread
 details panel, so there is one source of truth and it is now visible where you
 decide whether to keep going.
 
+**Ctrl+Enter stays put.** Outside macOS `mod` *is* Control, so the stock
+`mod+enter` binding meant "send and go to the next thread" and quietly moved you
+somewhere else when you reached for the chord that queues a message. Here the
+chord keeps you in the thread: while a turn runs it queues (or steers, depending
+on your follow-up setting), and when nothing runs it sends in place. The
+`composer.sendAndNextThread` command is still there, bound to the same keys on
+macOS and available to rebind anywhere.
+
 **Structure.** Radii drop to 2px on buttons, inputs, menus, popovers, bubbles and
 code blocks. Overlays separate with a 1px hairline instead of a shadow. Threads,
 the sidebar and the chat header are not divided by rules: they separate the way
