@@ -101,6 +101,12 @@ The estimate reaches the context rail too, as a translucent stretch past the
 solid fill, so the window visibly fills while a turn runs. The printed
 percentage stays the server's own count; only the rail looks ahead.
 
+**Every role, checked.** The theme is JSON, so nothing type-checks it: a role left
+out, or a foreground authored as if it sat on its own fill, disappears. That is
+how the draft pen came to be drawn in black on black. `claveTheme.test.ts` now
+fails if a role is missing or if warning, error and update foregrounds fall under
+3:1 against the canvas.
+
 **Structure.** Radii drop to 2px on buttons, inputs, menus, popovers, bubbles and
 code blocks. Overlays separate with a 1px hairline instead of a shadow. Threads,
 the sidebar and the chat header are not divided by rules: they separate the way

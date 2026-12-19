@@ -1,5 +1,5 @@
 diff --git a/apps/web/index.html b/apps/web/index.html
-index 2326e0f1..d7f78693 100644
+index 2326e0f1f3..d7f78693f4 100644
 --- a/apps/web/index.html
 +++ b/apps/web/index.html
 @@ -735,7 +735,7 @@
@@ -13,7 +13,7 @@ index 2326e0f1..d7f78693 100644
      <div id="root">
 diff --git a/apps/web/src/clave.css b/apps/web/src/clave.css
 new file mode 100644
-index 00000000..07a62c65
+index 0000000000..07a62c6594
 --- /dev/null
 +++ b/apps/web/src/clave.css
 @@ -0,0 +1,107 @@
@@ -124,9 +124,68 @@ index 00000000..07a62c65
 +  border: 3px solid transparent;
 +  background-clip: content-box;
 +}
+diff --git a/apps/web/src/claveTheme.test.ts b/apps/web/src/claveTheme.test.ts
+new file mode 100644
+index 0000000000..a8d88a213a
+--- /dev/null
++++ b/apps/web/src/claveTheme.test.ts
+@@ -0,0 +1,53 @@
++import { THEME_COLOR_ROLES } from "@t3tools/shared/themePalettes";
++import { readFileSync } from "node:fs";
++import { join } from "node:path";
++import { describe, expect, it } from "vite-plus/test";
++
++/**
++ * The Pitch theme is shipped as JSON, which no type checks. A role left out, or a
++ * foreground authored as if it sat on its own solid fill, disappears on screen: the
++ * draft pen was black on black until this test existed.
++ */
++const theme = JSON.parse(
++  readFileSync(join(import.meta.dirname, "../../../clave/theme.json"), "utf8"),
++) as {
++  readonly appearance: "light" | "dark";
++  readonly colors: Record<string, string>;
++};
++
++function luminance(hex: string): number | null {
++  const match = /^#([0-9a-f]{6})$/i.exec(hex.trim());
++  if (!match) return null;
++  const value = match[1] ?? "";
++  const channels = [0, 2, 4].map((offset) => {
++    const channel = Number.parseInt(value.slice(offset, offset + 2), 16) / 255;
++    return channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
++  });
++  return 0.2126 * (channels[0] ?? 0) + 0.7152 * (channels[1] ?? 0) + 0.0722 * (channels[2] ?? 0);
++}
++
++function contrast(a: string, b: string): number | null {
++  const left = luminance(a);
++  const right = luminance(b);
++  if (left === null || right === null) return null;
++  return (Math.max(left, right) + 0.05) / (Math.min(left, right) + 0.05);
++}
++
++/** Foregrounds the app draws as text or icon on the canvas, not over their own fill. */
++const CANVAS_FOREGROUNDS = ["warningForeground", "errorForeground", "updateForeground"] as const;
++
++describe("clave theme", () => {
++  it("defines every color role the app reads", () => {
++    const missing = THEME_COLOR_ROLES.filter((role) => theme.colors[role] === undefined);
++    expect(missing).toEqual([]);
++  });
++
++  it("keeps canvas foregrounds legible on the canvas", () => {
++    const canvas = theme.colors.canvas ?? "#000000";
++    for (const role of CANVAS_FOREGROUNDS) {
++      const ratio = contrast(theme.colors[role] ?? "#000000", canvas);
++      expect(ratio, `${role} on ${canvas}`).not.toBeNull();
++      expect(ratio ?? 0, `${role} on ${canvas}`).toBeGreaterThanOrEqual(3);
++    }
++  });
++});
 diff --git a/apps/web/src/claveThroughput.test.ts b/apps/web/src/claveThroughput.test.ts
 new file mode 100644
-index 00000000..ebd3f56a
+index 0000000000..ebd3f56abf
 --- /dev/null
 +++ b/apps/web/src/claveThroughput.test.ts
 @@ -0,0 +1,150 @@
@@ -282,7 +341,7 @@ index 00000000..ebd3f56a
 +});
 diff --git a/apps/web/src/claveThroughput.ts b/apps/web/src/claveThroughput.ts
 new file mode 100644
-index 00000000..b146de38
+index 0000000000..b146de3838
 --- /dev/null
 +++ b/apps/web/src/claveThroughput.ts
 @@ -0,0 +1,143 @@
@@ -430,7 +489,7 @@ index 00000000..b146de38
 +    : String(Math.round(tokensPerSecond));
 +}
 diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
-index e81c8433..e1df0a83 100644
+index e81c8433e7..e1df0a830b 100644
 --- a/apps/web/src/components/ChatView.tsx
 +++ b/apps/web/src/components/ChatView.tsx
 @@ -323,6 +323,7 @@ import {
@@ -501,7 +560,7 @@ index e81c8433..e1df0a83 100644
                                  onToggleKeepFullHistory={toggleKeepFullHistoryStable}
                                  sideChatAvailable={sideChat.available}
 diff --git a/apps/web/src/components/ComposerContextPermissions.tsx b/apps/web/src/components/ComposerContextPermissions.tsx
-index b15da421..e0ef178d 100644
+index b15da4218f..e0ef178dab 100644
 --- a/apps/web/src/components/ComposerContextPermissions.tsx
 +++ b/apps/web/src/components/ComposerContextPermissions.tsx
 @@ -1,6 +1,6 @@
@@ -554,7 +613,7 @@ index b15da421..e0ef178d 100644
            <ComposerPermissionsSection
              runtimeMode={mode}
 diff --git a/apps/web/src/components/chat/ChatComposer.tsx b/apps/web/src/components/chat/ChatComposer.tsx
-index ea0d626c..2db1f743 100644
+index ea0d626c96..2db1f74347 100644
 --- a/apps/web/src/components/chat/ChatComposer.tsx
 +++ b/apps/web/src/components/chat/ChatComposer.tsx
 @@ -4,6 +4,7 @@ import { recordingFile } from "../files/voiceWaveform";
@@ -625,7 +684,7 @@ index ea0d626c..2db1f743 100644
                    <ComposerFooterPrimaryActions
 diff --git a/apps/web/src/components/chat/ClaveContextMeter.tsx b/apps/web/src/components/chat/ClaveContextMeter.tsx
 new file mode 100644
-index 00000000..f9513216
+index 0000000000..f951321621
 --- /dev/null
 +++ b/apps/web/src/components/chat/ClaveContextMeter.tsx
 @@ -0,0 +1,113 @@
@@ -744,7 +803,7 @@ index 00000000..f9513216
 +}
 diff --git a/apps/web/src/components/chat/ClaveThroughput.browser.test.tsx b/apps/web/src/components/chat/ClaveThroughput.browser.test.tsx
 new file mode 100644
-index 00000000..a74b3b62
+index 0000000000..a74b3b62f9
 --- /dev/null
 +++ b/apps/web/src/components/chat/ClaveThroughput.browser.test.tsx
 @@ -0,0 +1,116 @@
@@ -866,7 +925,7 @@ index 00000000..a74b3b62
 +});
 diff --git a/apps/web/src/components/chat/ClaveThroughput.tsx b/apps/web/src/components/chat/ClaveThroughput.tsx
 new file mode 100644
-index 00000000..321316e0
+index 0000000000..321316e0b1
 --- /dev/null
 +++ b/apps/web/src/components/chat/ClaveThroughput.tsx
 @@ -0,0 +1,158 @@
@@ -1029,7 +1088,7 @@ index 00000000..321316e0
 +  );
 +}
 diff --git a/apps/web/src/components/chat/CompactComposerControlsMenu.tsx b/apps/web/src/components/chat/CompactComposerControlsMenu.tsx
-index ef7bcf0a..3b5d156a 100644
+index ef7bcf0a36..3b5d156a10 100644
 --- a/apps/web/src/components/chat/CompactComposerControlsMenu.tsx
 +++ b/apps/web/src/components/chat/CompactComposerControlsMenu.tsx
 @@ -4,7 +4,7 @@ import { memo, useRef } from "react";
@@ -1060,7 +1119,7 @@ index ef7bcf0a..3b5d156a 100644
            <ComposerPermissionsSection
              runtimeMode={props.runtimeMode}
 diff --git a/apps/web/src/components/chat/ComposerControlsBar.tsx b/apps/web/src/components/chat/ComposerControlsBar.tsx
-index a155da88..2ebf613d 100644
+index a155da887a..2ebf613de4 100644
 --- a/apps/web/src/components/chat/ComposerControlsBar.tsx
 +++ b/apps/web/src/components/chat/ComposerControlsBar.tsx
 @@ -25,9 +25,10 @@ import { resolveComposerTraitsInput } from "./composerProviderState";
@@ -1108,7 +1167,7 @@ index a155da88..2ebf613d 100644
      <ComposerControl
        type="button"
 diff --git a/apps/web/src/components/chat/ComposerFooterControls.tsx b/apps/web/src/components/chat/ComposerFooterControls.tsx
-index ef3d28c6..bc95335b 100644
+index ef3d28c680..bc95335b37 100644
 --- a/apps/web/src/components/chat/ComposerFooterControls.tsx
 +++ b/apps/web/src/components/chat/ComposerFooterControls.tsx
 @@ -1,17 +1,17 @@
@@ -1284,7 +1343,7 @@ index ef3d28c6..bc95335b 100644
    );
  }
 diff --git a/apps/web/src/components/chat/ComposerModelEffort.browser.test.tsx b/apps/web/src/components/chat/ComposerModelEffort.browser.test.tsx
-index a5cdae8c..7325a71f 100644
+index a5cdae8c52..7325a71fd9 100644
 --- a/apps/web/src/components/chat/ComposerModelEffort.browser.test.tsx
 +++ b/apps/web/src/components/chat/ComposerModelEffort.browser.test.tsx
 @@ -2,6 +2,7 @@ import {
@@ -1511,7 +1570,7 @@ index a5cdae8c..7325a71f 100644
 +    .toHaveTextContent("CyberDaybreak Blue");
  });
 diff --git a/apps/web/src/components/chat/ComposerModelEffort.tsx b/apps/web/src/components/chat/ComposerModelEffort.tsx
-index 5b9d63b9..2640ff1d 100644
+index 5b9d63b91e..2640ff1d11 100644
 --- a/apps/web/src/components/chat/ComposerModelEffort.tsx
 +++ b/apps/web/src/components/chat/ComposerModelEffort.tsx
 @@ -2,31 +2,56 @@ import {
@@ -2632,7 +2691,7 @@ index 5b9d63b9..2640ff1d 100644
 +  );
 +}
 diff --git a/apps/web/src/components/chat/ComposerPermissionsSection.browser.test.tsx b/apps/web/src/components/chat/ComposerPermissionsSection.browser.test.tsx
-index f611af33..b81cc629 100644
+index f611af3303..b81cc62914 100644
 --- a/apps/web/src/components/chat/ComposerPermissionsSection.browser.test.tsx
 +++ b/apps/web/src/components/chat/ComposerPermissionsSection.browser.test.tsx
 @@ -8,12 +8,7 @@ import { act, render } from "../../../test/render";
@@ -2740,7 +2799,7 @@ index f611af33..b81cc629 100644
  
  it("focuses the checked permission and navigates with Left and Right arrows in a thread pop-out", async () => {
 diff --git a/apps/web/src/components/chat/ModelListRow.tsx b/apps/web/src/components/chat/ModelListRow.tsx
-index acb4b886..314e9950 100644
+index acb4b88652..314e9950e2 100644
 --- a/apps/web/src/components/chat/ModelListRow.tsx
 +++ b/apps/web/src/components/chat/ModelListRow.tsx
 @@ -1,6 +1,6 @@
@@ -2862,7 +2921,7 @@ index acb4b886..314e9950 100644
      </ComboboxItem>
    );
 diff --git a/apps/web/src/components/chat/ModelPickerContent.tsx b/apps/web/src/components/chat/ModelPickerContent.tsx
-index aa6c7458..c338a75a 100644
+index aa6c745822..c338a75ad4 100644
 --- a/apps/web/src/components/chat/ModelPickerContent.tsx
 +++ b/apps/web/src/components/chat/ModelPickerContent.tsx
 @@ -18,7 +18,9 @@ import { groupModelsBySubProvider } from "@t3tools/client-runtime/providerSubPro
@@ -3139,7 +3198,7 @@ index aa6c7458..c338a75a 100644
                  );
                }}
 diff --git a/apps/web/src/components/chat/ModelPickerSidebar.tsx b/apps/web/src/components/chat/ModelPickerSidebar.tsx
-index ff80efb3..1c6e3197 100644
+index ff80efb334..1c6e319791 100644
 --- a/apps/web/src/components/chat/ModelPickerSidebar.tsx
 +++ b/apps/web/src/components/chat/ModelPickerSidebar.tsx
 @@ -1,6 +1,6 @@
@@ -3325,7 +3384,7 @@ index ff80efb3..1c6e3197 100644
                }
              />
 diff --git a/apps/web/src/components/chat/ProviderModelPicker.composition.browser.test.tsx b/apps/web/src/components/chat/ProviderModelPicker.composition.browser.test.tsx
-index 1179fdaa..21abdb84 100644
+index 1179fdaae9..21abdb84d4 100644
 --- a/apps/web/src/components/chat/ProviderModelPicker.composition.browser.test.tsx
 +++ b/apps/web/src/components/chat/ProviderModelPicker.composition.browser.test.tsx
 @@ -1,14 +1,19 @@
@@ -3472,7 +3531,7 @@ index 1179fdaa..21abdb84 100644
 +  await expect.element(selected).toHaveTextContent("original effort=high");
 +});
 diff --git a/apps/web/src/components/chat/ProviderModelPicker.tsx b/apps/web/src/components/chat/ProviderModelPicker.tsx
-index e2019911..af53b774 100644
+index e20199114d..af53b774af 100644
 --- a/apps/web/src/components/chat/ProviderModelPicker.tsx
 +++ b/apps/web/src/components/chat/ProviderModelPicker.tsx
 @@ -85,8 +85,11 @@ function lockBackgroundScroll(popup: HTMLElement | null) {
@@ -3615,7 +3674,7 @@ index e2019911..af53b774 100644
              </div>
 diff --git a/apps/web/src/components/chat/StepSlider.tsx b/apps/web/src/components/chat/StepSlider.tsx
 new file mode 100644
-index 00000000..01516c27
+index 0000000000..01516c274e
 --- /dev/null
 +++ b/apps/web/src/components/chat/StepSlider.tsx
 @@ -0,0 +1,203 @@
@@ -3823,7 +3882,7 @@ index 00000000..01516c27
 +  );
 +}
 diff --git a/apps/web/src/components/chat/composerEventScope.ts b/apps/web/src/components/chat/composerEventScope.ts
-index 454a2e7f..93704532 100644
+index 454a2e7f6c..93704532fd 100644
 --- a/apps/web/src/components/chat/composerEventScope.ts
 +++ b/apps/web/src/components/chat/composerEventScope.ts
 @@ -53,25 +53,25 @@ export function isInsideRestingComposerControlScope(target: EventTarget | null):
@@ -3862,7 +3921,7 @@ index 454a2e7f..93704532 100644
  }
  
 diff --git a/apps/web/src/components/chat/runtimeModeConfig.ts b/apps/web/src/components/chat/runtimeModeConfig.ts
-index 8a1d80a8..35e297aa 100644
+index 8a1d80a885..35e297aa5e 100644
 --- a/apps/web/src/components/chat/runtimeModeConfig.ts
 +++ b/apps/web/src/components/chat/runtimeModeConfig.ts
 @@ -19,28 +19,32 @@ import {
@@ -3908,7 +3967,7 @@ index 8a1d80a8..35e297aa 100644
  } {
    const config = runtimeModeConfig[mode];
 diff --git a/apps/web/src/components/chat/useComposerSend.ts b/apps/web/src/components/chat/useComposerSend.ts
-index fe6d49cb..81802b66 100644
+index fe6d49cb49..81802b66e0 100644
 --- a/apps/web/src/components/chat/useComposerSend.ts
 +++ b/apps/web/src/components/chat/useComposerSend.ts
 @@ -787,7 +787,17 @@ export function useComposerSend(input: ComposerSendInput) {
@@ -3931,7 +3990,7 @@ index fe6d49cb..81802b66 100644
        (approval) =>
          approval.supportsFeedback && approval.requestId === sendCtx.shownPendingApprovalIds[0],
 diff --git a/apps/web/src/components/ui/menu.tsx b/apps/web/src/components/ui/menu.tsx
-index e2df68ac..24117fe2 100644
+index e2df68acda..24117fe26a 100644
 --- a/apps/web/src/components/ui/menu.tsx
 +++ b/apps/web/src/components/ui/menu.tsx
 @@ -36,6 +36,7 @@ function MenuPopup({
@@ -3959,7 +4018,7 @@ index e2df68ac..24117fe2 100644
          className="z-[130] data-anchor-hidden:pointer-events-none data-anchor-hidden:opacity-0"
          data-slot="menu-positioner"
 diff --git a/apps/web/src/components/ui/popover.tsx b/apps/web/src/components/ui/popover.tsx
-index 851b0f5b..626129af 100644
+index 851b0f5bf8..626129aff5 100644
 --- a/apps/web/src/components/ui/popover.tsx
 +++ b/apps/web/src/components/ui/popover.tsx
 @@ -52,6 +52,7 @@ function PopoverPopup({
@@ -3987,7 +4046,7 @@ index 851b0f5b..626129af 100644
          collisionPadding={variant === "panel" ? 0 : undefined}
          className={cn(
 diff --git a/apps/web/src/composer-logic.test.ts b/apps/web/src/composer-logic.test.ts
-index 4a764b5a..f8e1fd0f 100644
+index 4a764b5a67..f8e1fd0fa0 100644
 --- a/apps/web/src/composer-logic.test.ts
 +++ b/apps/web/src/composer-logic.test.ts
 @@ -57,7 +57,8 @@ describe("composerSubmissionIntentForKey", () => {
@@ -4012,7 +4071,7 @@ index 4a764b5a..f8e1fd0f 100644
          composerSubmissionIntentForKey({ ...keyboardOpen, isRunning: true, event: modEnter }),
        ).toBe("alternate");
 diff --git a/apps/web/src/composer-logic.ts b/apps/web/src/composer-logic.ts
-index 946a14ec..b3a57f0f 100644
+index 946a14eccb..b3a57f0f64 100644
 --- a/apps/web/src/composer-logic.ts
 +++ b/apps/web/src/composer-logic.ts
 @@ -25,6 +25,7 @@ import {
@@ -4046,7 +4105,7 @@ index 946a14ec..b3a57f0f 100644
    // so reaching here means the queue is empty.
    if (
 diff --git a/apps/web/src/composerDraftStore.ts b/apps/web/src/composerDraftStore.ts
-index a6fb1d4b..4152fc43 100644
+index a6fb1d4b0d..4152fc437b 100644
 --- a/apps/web/src/composerDraftStore.ts
 +++ b/apps/web/src/composerDraftStore.ts
 @@ -719,6 +719,12 @@ interface ComposerDraftStoreState {
@@ -4081,7 +4140,7 @@ index a6fb1d4b..4152fc43 100644
            const threadKey = resolveComposerDraftKey(get(), threadRef) ?? "";
            if (threadKey.length === 0) {
 diff --git a/apps/web/src/i18n/translations/de.json b/apps/web/src/i18n/translations/de.json
-index 1cb1a738..a1b31476 100644
+index 1cb1a738d2..a1b3147675 100644
 --- a/apps/web/src/i18n/translations/de.json
 +++ b/apps/web/src/i18n/translations/de.json
 @@ -9733,10 +9733,8 @@
@@ -4097,7 +4156,7 @@ index 1cb1a738..a1b31476 100644
    "c4a614427d045f96": "Abbrechen",
    "b4707ca271ed6492": "Ablehnen",
 diff --git a/apps/web/src/i18n/translations/en.json b/apps/web/src/i18n/translations/en.json
-index 22994bcd..3a24febd 100644
+index 22994bcdab..3a24febd0d 100644
 --- a/apps/web/src/i18n/translations/en.json
 +++ b/apps/web/src/i18n/translations/en.json
 @@ -9496,10 +9496,8 @@
@@ -4113,7 +4172,7 @@ index 22994bcd..3a24febd 100644
    "c4a614427d045f96": "Cancel",
    "b4707ca271ed6492": "Decline",
 diff --git a/apps/web/src/i18n/translations/es.json b/apps/web/src/i18n/translations/es.json
-index 2a84f03f..db6302eb 100644
+index 2a84f03fdd..db6302eb91 100644
 --- a/apps/web/src/i18n/translations/es.json
 +++ b/apps/web/src/i18n/translations/es.json
 @@ -9639,10 +9639,8 @@
@@ -4129,7 +4188,7 @@ index 2a84f03f..db6302eb 100644
    "c4a614427d045f96": "Cancelar",
    "b4707ca271ed6492": "Rechazar",
 diff --git a/apps/web/src/i18n/translations/fr.json b/apps/web/src/i18n/translations/fr.json
-index a4bddd28..48fa8ed1 100644
+index a4bddd28fb..48fa8ed1df 100644
 --- a/apps/web/src/i18n/translations/fr.json
 +++ b/apps/web/src/i18n/translations/fr.json
 @@ -9701,10 +9701,8 @@
@@ -4145,7 +4204,7 @@ index a4bddd28..48fa8ed1 100644
    "c4a614427d045f96": "Annuler",
    "b4707ca271ed6492": "Refuser",
 diff --git a/apps/web/src/i18n/translations/ja.json b/apps/web/src/i18n/translations/ja.json
-index 54866323..af49ca48 100644
+index 54866323b0..af49ca48b5 100644
 --- a/apps/web/src/i18n/translations/ja.json
 +++ b/apps/web/src/i18n/translations/ja.json
 @@ -9146,10 +9146,8 @@
@@ -4161,7 +4220,7 @@ index 54866323..af49ca48 100644
    "c4a614427d045f96": "キャンセル",
    "b4707ca271ed6492": "拒否",
 diff --git a/apps/web/src/i18n/translations/ko.json b/apps/web/src/i18n/translations/ko.json
-index 6ec98122..56d3cd50 100644
+index 6ec981226e..56d3cd502a 100644
 --- a/apps/web/src/i18n/translations/ko.json
 +++ b/apps/web/src/i18n/translations/ko.json
 @@ -9035,10 +9035,8 @@
@@ -4177,7 +4236,7 @@ index 6ec98122..56d3cd50 100644
    "c4a614427d045f96": "취소",
    "b4707ca271ed6492": "거부",
 diff --git a/apps/web/src/i18n/translations/pl.json b/apps/web/src/i18n/translations/pl.json
-index 0ad09f16..9c1a4c55 100644
+index 0ad09f1666..9c1a4c558f 100644
 --- a/apps/web/src/i18n/translations/pl.json
 +++ b/apps/web/src/i18n/translations/pl.json
 @@ -10623,10 +10623,8 @@
@@ -4193,7 +4252,7 @@ index 0ad09f16..9c1a4c55 100644
    "c4a614427d045f96": "Anuluj",
    "b4707ca271ed6492": "Odrzuć",
 diff --git a/apps/web/src/i18n/translations/pt-BR.json b/apps/web/src/i18n/translations/pt-BR.json
-index d6b193cd..c3f37326 100644
+index d6b193cd85..c3f373260d 100644
 --- a/apps/web/src/i18n/translations/pt-BR.json
 +++ b/apps/web/src/i18n/translations/pt-BR.json
 @@ -9679,10 +9679,8 @@
@@ -4209,7 +4268,7 @@ index d6b193cd..c3f37326 100644
    "c4a614427d045f96": "Cancelar",
    "b4707ca271ed6492": "Recusar",
 diff --git a/apps/web/src/i18n/translations/ru.json b/apps/web/src/i18n/translations/ru.json
-index 78491461..f0a913b1 100644
+index 784914618f..f0a913b1cb 100644
 --- a/apps/web/src/i18n/translations/ru.json
 +++ b/apps/web/src/i18n/translations/ru.json
 @@ -10541,10 +10541,8 @@
@@ -4225,7 +4284,7 @@ index 78491461..f0a913b1 100644
    "c4a614427d045f96": "Отменить",
    "b4707ca271ed6492": "Отклонить",
 diff --git a/apps/web/src/i18n/translations/sv.json b/apps/web/src/i18n/translations/sv.json
-index 3d271606..04ad42f1 100644
+index 3d2716061c..04ad42f1c9 100644
 --- a/apps/web/src/i18n/translations/sv.json
 +++ b/apps/web/src/i18n/translations/sv.json
 @@ -9595,10 +9595,8 @@
@@ -4241,7 +4300,7 @@ index 3d271606..04ad42f1 100644
    "c4a614427d045f96": "Avbryt",
    "b4707ca271ed6492": "Avböj",
 diff --git a/apps/web/src/i18n/translations/zh.json b/apps/web/src/i18n/translations/zh.json
-index 11c1ff34..b0367643 100644
+index 11c1ff34b3..b0367643dd 100644
 --- a/apps/web/src/i18n/translations/zh.json
 +++ b/apps/web/src/i18n/translations/zh.json
 @@ -8835,10 +8835,8 @@
@@ -4257,7 +4316,7 @@ index 11c1ff34..b0367643 100644
    "c4a614427d045f96": "取消",
    "b4707ca271ed6492": "拒绝",
 diff --git a/apps/web/src/main.tsx b/apps/web/src/main.tsx
-index c447d6c9..2ff3b1ae 100644
+index c447d6c9c3..2ff3b1aeba 100644
 --- a/apps/web/src/main.tsx
 +++ b/apps/web/src/main.tsx
 @@ -3,6 +3,7 @@ import ReactDOM from "react-dom/client";
@@ -4270,10 +4329,10 @@ index c447d6c9..2ff3b1ae 100644
  import { hasCloudPublicConfig, resolveCloudPublicConfig } from "./cloud/publicConfig";
 diff --git a/clave/theme.json b/clave/theme.json
 new file mode 100644
-index 00000000..cd870563
+index 0000000000..2bbcdab066
 --- /dev/null
 +++ b/clave/theme.json
-@@ -0,0 +1,70 @@
+@@ -0,0 +1,71 @@
 +{
 +  "name": "Pitch",
 +  "appearance": "dark",
@@ -4306,13 +4365,13 @@ index 00000000..cd870563
 +    "surfaceRaised": "#121212",
 +    "surfaceOverlay": "#0F0F0F",
 +    "error": "#E06C5F",
-+    "errorForeground": "#0A0A0A",
++    "errorForeground": "#F49A8F",
 +    "errorSurface": "#1F0F0C",
 +    "warning": "#E8C468",
-+    "warningForeground": "#0A0A0A",
++    "warningForeground": "#F0C069",
 +    "warningSurface": "#1F1808",
 +    "update": "#7FB2D8",
-+    "updateForeground": "#0A0A0A",
++    "updateForeground": "#A8CBEA",
 +    "updateSurface": "#0C1820",
 +    "accentSurface": "#1B1530",
 +    "accentSurfaceForeground": "#D9CCFF",
@@ -4340,7 +4399,8 @@ index 00000000..cd870563
 +    "terminalCursor": "#A78BFA",
 +    "terminalSelection": "#241B3D",
 +    "terminalScrollbar": "#232323",
-+    "terminalScrollbarHover": "#3A3A3A"
++    "terminalScrollbarHover": "#3A3A3A",
++    "canvas": "#000000"
 +  },
 +  "css": ":root{--pk-rule:rgba(255,255,255,0.07);--pk-rule-strong:rgba(255,255,255,0.12);--pk-accent:#A78BFA}\n\nbody,[data-slot=\"sidebar\"]{font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased}\nsvg.lucide{stroke-width:1.5}\n::selection{background:#A78BFA;color:#0A0A0A}\n\n[data-thread-item],[data-slot=\"button\"],[data-slot=\"input\"],[data-slot=\"select-trigger\"],[data-slot=\"dialog-popup\"],[data-slot=\"popover-popup\"],[data-slot=\"menu-popup\"],[data-slot=\"tooltip-popup\"],[data-slot=\"composer-host\"],[data-thread-details-card],[data-user-message-bubble],.chat-markdown-codeblock{border-radius:2px!important}\n[data-slot=\"popover-popup\"],[data-slot=\"menu-popup\"],[data-slot=\"dialog-popup\"],[data-slot=\"tooltip-popup\"],[data-thread-details-card],[data-slot=\"composer-host\"]{box-shadow:none!important;border:1px solid var(--pk-rule-strong)}\n[data-slot=\"composer-host\"]{background:transparent!important}\n[data-slot=\"composer-host\"]:focus-within{border-color:var(--pk-accent)}\n[data-user-message-bubble]{border:1px solid var(--pk-rule-strong);background:transparent!important}\n.chat-markdown-codeblock{border:1px solid var(--pk-rule)}\n[data-slot=\"button\"]:focus-visible,[data-slot=\"input\"]:focus-visible,[data-slot=\"switch\"]:focus-visible{outline:1px solid var(--pk-accent);outline-offset:2px}\n[data-slot=\"menu-popup\"] [role=\"option\"],[data-slot=\"menu-popup\"] [role=\"menuitem\"],[data-slot=\"popover-popup\"] [role=\"option\"]{border-radius:2px!important}\n::-webkit-scrollbar{width:10px;height:10px}\n::-webkit-scrollbar-track{background:transparent}\n::-webkit-scrollbar-thumb{background:var(--pk-rule-strong);border:3px solid transparent;background-clip:content-box}\n::-webkit-scrollbar-thumb:hover{background:var(--pk-accent);background-clip:content-box}"
 +}
