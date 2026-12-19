@@ -78,8 +78,9 @@ details panel, so there is one source of truth and it is now visible where you
 decide whether to keep going.
 
 **Structure.** Radii drop to 2px on buttons, inputs, menus, popovers, bubbles and
-code blocks. Overlays separate with a 1px hairline instead of a shadow. Sidebar
-rows, the chat header and the terminal drawer are divided by rules. Focus is a
+code blocks. Overlays separate with a 1px hairline instead of a shadow. Threads,
+the sidebar and the chat header are not divided by rules: they separate the way
+T3 Code always has, with spacing and the row's own surface. Focus is a
 1px outline, not a glow. Icons keep a 1.5px stroke, numbers stay tabular, and
 scrollbars thin to a hairline. Colors are not touched here: they belong to the
 theme.
