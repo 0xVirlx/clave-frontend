@@ -185,16 +185,19 @@ index 0000000000..a8d88a213a
 +});
 diff --git a/apps/web/src/claveThroughput.test.ts b/apps/web/src/claveThroughput.test.ts
 new file mode 100644
-index 0000000000..0e05998a19
+index 0000000000..8823a177c8
 --- /dev/null
 +++ b/apps/web/src/claveThroughput.test.ts
-@@ -0,0 +1,207 @@
+@@ -0,0 +1,259 @@
 +import { describe, expect, it } from "vite-plus/test";
 +import {
 +  advanceThroughputCounter,
 +  appendThroughputSample,
 +  averageThroughput,
++  EMPTY_THROUGHPUT_MEASURE,
 +  INITIAL_THROUGHPUT_COUNTER,
++  readRunningThroughput,
++  throughputIsStreaming,
 +  estimateOutputTokensFromText,
 +  formatThroughput,
 +  pruneThroughputSamples,
@@ -211,6 +214,15 @@ index 0000000000..0e05998a19
 +        { at: 1_000, tokens: 40 },
 +      ]),
 +    ).toBeCloseTo(40, 5);
++  });
++
++  it("lets the window close at the clock when reports go quiet", () => {
++    const samples = [
++      { at: 0, tokens: 0 },
++      { at: 1_000, tokens: 40 },
++    ];
++    expect(throughputTokensPerSecond(samples)).toBeCloseTo(40, 5);
++    expect(throughputTokensPerSecond(samples, 2_000)).toBeCloseTo(20, 5);
 +  });
 +
 +  it("says nothing without a span to stand on", () => {
@@ -291,6 +303,46 @@ index 0000000000..0e05998a19
 +      tokens.push(next.tokens);
 +    }
 +    expect(tokens).toEqual([50, 120, 150, 190]);
++  });
++});
++
++describe("throughputIsStreaming", () => {
++  it("reads a chain of reports as a stream", () => {
++    expect(
++      throughputIsStreaming([
++        { at: 0, tokens: 10 },
++        { at: 500, tokens: 40 },
++        { at: 1_000, tokens: 80 },
++      ]),
++    ).toBe(true);
++  });
++
++  it("reads a provider that reports once per message as a batch", () => {
++    expect(
++      throughputIsStreaming([
++        { at: 0, tokens: 0 },
++        { at: 6_000, tokens: 3389 },
++        { at: 16_000, tokens: 3579 },
++      ]),
++    ).toBe(false);
++    expect(throughputIsStreaming([{ at: 0, tokens: 0 }])).toBe(false);
++  });
++});
++
++describe("readRunningThroughput", () => {
++  it("falls back to the speed of the turn so far while sources rest", () => {
++    const reading = readRunningThroughput({
++      ...EMPTY_THROUGHPUT_MEASURE,
++      startedAt: 0,
++      now: 4_000,
++      provider: {
++        samples: [],
++        tokens: 400,
++        advancedAt: 1_000,
++      },
++    });
++    expect(reading?.source).toBe("run");
++    expect(reading?.tokensPerSecond).toBeCloseTo(100, 5);
 +  });
 +});
 +
@@ -398,10 +450,10 @@ index 0000000000..0e05998a19
 +});
 diff --git a/apps/web/src/claveThroughput.ts b/apps/web/src/claveThroughput.ts
 new file mode 100644
-index 0000000000..16766692c2
+index 0000000000..08d031d2bf
 --- /dev/null
 +++ b/apps/web/src/claveThroughput.ts
-@@ -0,0 +1,191 @@
+@@ -0,0 +1,362 @@
 +/**
 + * Clave: tokens per second, measured on this machine.
 + *
@@ -489,16 +541,183 @@ index 0000000000..16766692c2
 +/**
 + * Tokens per second over the samples that are still in the window. Null when
 + * the window does not cover enough time or enough tokens to be a measurement.
++ * Pass `at` to close the window at the current clock when the last report has
++ * gone quiet; the tokens reported then cover the time since the first sample.
 + */
-+export function throughputTokensPerSecond(samples: readonly ThroughputSample[]): number | null {
++export function throughputTokensPerSecond(
++  samples: readonly ThroughputSample[],
++  at?: number,
++): number | null {
 +  if (samples.length < 2) return null;
 +  const last = samples.at(-1);
 +  const first = samples[0];
 +  if (last === undefined || first === undefined) return null;
-+  const spanMs = last.at - first.at;
++  const endAt = at === undefined ? last.at : Math.max(last.at, at);
++  const spanMs = endAt - first.at;
 +  const tokens = last.tokens - first.tokens;
 +  if (spanMs < THROUGHPUT_MIN_SPAN_MS || tokens < THROUGHPUT_MIN_TOKENS) return null;
 +  return (tokens / spanMs) * 1_000;
++}
++
++/** A source that has not gained a token for this long is resting, not measuring now. */
++export const THROUGHPUT_FRESH_MS = 1_500;
++/** A provider whose reports arrive closer than this reads as a stream, not a batch. */
++export const THROUGHPUT_STREAM_GAP_MS = 1_200;
++
++export interface ThroughputStreamMeasure {
++  readonly samples: readonly ThroughputSample[];
++  /** Tokens counted for this turn so far, across its messages. */
++  readonly tokens: number | null;
++  /** When the count last gained tokens in this turn, or null before its first gain. */
++  readonly advancedAt: number | null;
++}
++
++export const EMPTY_THROUGHPUT_STREAM: ThroughputStreamMeasure = {
++  samples: [],
++  tokens: null,
++  advancedAt: null,
++};
++
++export type ThroughputLiveSource = "provider" | "estimate";
++
++export interface ThroughputMeasure {
++  readonly provider: ThroughputStreamMeasure;
++  readonly estimate: ThroughputStreamMeasure;
++  /** When the running turn started being watched. */
++  readonly startedAt: number | null;
++  /** The clock the samples were read on. */
++  readonly now: number | null;
++  /** The source the turn last measured live, kept so a finished trace stays its own. */
++  readonly lastLiveSource: ThroughputLiveSource | null;
++}
++
++export const EMPTY_THROUGHPUT_MEASURE: ThroughputMeasure = {
++  provider: EMPTY_THROUGHPUT_STREAM,
++  estimate: EMPTY_THROUGHPUT_STREAM,
++  startedAt: null,
++  now: null,
++  lastLiveSource: null,
++};
++
++export type ThroughputReadingSource =
++  | "live"
++  | "live-estimate"
++  | "run"
++  | "run-estimate"
++  | "turn";
++
++export interface ThroughputReading {
++  readonly tokensPerSecond: number;
++  readonly source: ThroughputReadingSource;
++  readonly samples: readonly ThroughputSample[];
++  readonly tokens: number | null;
++}
++
++/** True when a stream's recent reports arrive like a stream rather than a batch. */
++export function throughputIsStreaming(samples: readonly ThroughputSample[]): boolean {
++  if (samples.length < 3) return false;
++  const last = samples[samples.length - 1];
++  const previous = samples[samples.length - 2];
++  const before = samples[samples.length - 3];
++  if (last === undefined || previous === undefined || before === undefined) return false;
++  return (
++    last.at - previous.at <= THROUGHPUT_STREAM_GAP_MS &&
++    previous.at - before.at <= THROUGHPUT_STREAM_GAP_MS
++  );
++}
++
++function freshRate(stream: ThroughputStreamMeasure, now: number): number | null {
++  if (stream.advancedAt === null || now - stream.advancedAt > THROUGHPUT_FRESH_MS) return null;
++  return throughputTokensPerSecond(stream.samples, now);
++}
++
++/**
++ * The live reading of a running turn, or null when both sources are resting. A provider
++ * that reports like a stream wins with exact counts; a provider that only reports in
++ * batches leaves the running text as the truer figure of what is being written now.
++ */
++export function readLiveThroughput(
++  measure: ThroughputMeasure,
++): { readonly source: ThroughputLiveSource; readonly reading: ThroughputReading } | null {
++  const now = measure.now;
++  if (now === null) return null;
++  const providerRate = freshRate(measure.provider, now);
++  const estimateRate = freshRate(measure.estimate, now);
++  if (providerRate !== null && throughputIsStreaming(measure.provider.samples)) {
++    return {
++      source: "provider",
++      reading: {
++        tokensPerSecond: providerRate,
++        source: "live",
++        samples: measure.provider.samples,
++        tokens: measure.provider.tokens,
++      },
++    };
++  }
++  if (estimateRate !== null) {
++    return {
++      source: "estimate",
++      reading: {
++        tokensPerSecond: estimateRate,
++        source: "live-estimate",
++        samples: measure.estimate.samples,
++        tokens: measure.estimate.tokens,
++      },
++    };
++  }
++  if (providerRate !== null) {
++    return {
++      source: "provider",
++      reading: {
++        tokensPerSecond: providerRate,
++        source: "live",
++        samples: measure.provider.samples,
++        tokens: measure.provider.tokens,
++      },
++    };
++  }
++  return null;
++}
++
++/**
++ * The reading of a running turn: a live source while one is writing, otherwise the speed
++ * of the turn so far from the tokens it has produced and the time it has taken.
++ */
++export function readRunningThroughput(measure: ThroughputMeasure): ThroughputReading | null {
++  const live = readLiveThroughput(measure);
++  if (live !== null) return live.reading;
++  const { now, startedAt } = measure;
++  if (now === null || startedAt === null) return null;
++  const providerTokens = measure.provider.advancedAt === null ? null : measure.provider.tokens;
++  const estimateTokens = measure.estimate.advancedAt === null ? null : measure.estimate.tokens;
++  const tokens = providerTokens ?? estimateTokens;
++  if (tokens === null) return null;
++  const tokensPerSecond = averageThroughput({ tokens, startedAt, completedAt: now });
++  if (tokensPerSecond === null) return null;
++  return {
++    tokensPerSecond,
++    source: providerTokens === null ? "run-estimate" : "run",
++    samples: [],
++    tokens,
++  };
++}
++
++/** The trace a finished turn left on the rail, before falling back to its average. */
++export function readRestingThroughput(measure: ThroughputMeasure): ThroughputReading | null {
++  const order: readonly ThroughputLiveSource[] =
++    measure.lastLiveSource === "provider" ? ["provider", "estimate"] : ["estimate", "provider"];
++  for (const source of order) {
++    const stream = measure[source];
++    const tokensPerSecond = throughputTokensPerSecond(stream.samples, measure.now ?? undefined);
++    if (tokensPerSecond === null) continue;
++    return {
++      tokensPerSecond,
++      source: source === "provider" ? "live" : "live-estimate",
++      samples: stream.samples,
++      tokens: stream.tokens,
++    };
++  }
++  return null;
 +}
 +
 +/**
@@ -558,6 +777,10 @@ index 0000000000..16766692c2
 +  // A steady stream has no shape to show. Scaled to its own peak it would sit flat on the
 +  // top edge, which reads as a filled bar; a mid-height rule says "no variation" instead.
 +  const steady = peak - lowest <= peak * 0.08;
++  if (steady && rates.length === 1) {
++    const mid = Math.round((height / 2) * 10) / 10;
++    return `M0 ${mid} L${width} ${mid}`;
++  }
 +  const points = rates.map((rate, index) => {
 +    const x = Math.round(index * step * 10) / 10;
 +    const y = steady
@@ -871,21 +1094,22 @@ index 0000000000..f951321621
 +}
 diff --git a/apps/web/src/components/chat/ClaveFooterMeters.tsx b/apps/web/src/components/chat/ClaveFooterMeters.tsx
 new file mode 100644
-index 0000000000..effa34d98a
+index 0000000000..3f009dce69
 --- /dev/null
 +++ b/apps/web/src/components/chat/ClaveFooterMeters.tsx
-@@ -0,0 +1,62 @@
+@@ -0,0 +1,67 @@
 +import type { ContextWindowSnapshot } from "@t3tools/client-runtime/state/context-window";
 +import type { ScopedThreadRef } from "@t3tools/contracts";
 +import { estimateOutputTokensFromText } from "../../claveThroughput";
-+import { useAssistantMessageText, useQuietThreadVisibleTurnItems } from "../../state/entities";
++import { useQuietThreadVisibleTurnItems, useTurnItemText } from "../../state/entities";
 +import { ClaveContextMeter } from "./ClaveContextMeter";
 +import { ClaveThroughput } from "./ClaveThroughput";
 +
 +/**
-+ * Clave: the two composer meters. They read the live assistant text themselves so that
-+ * ChatView keeps rendering on structure only, and the estimate belongs to the running
-+ * turn: it starts when the turn's own assistant row appears and is gone at rest.
++ * Clave: the two composer meters. They read the live assistant and reasoning text
++ * themselves so that ChatView keeps rendering on structure only, and the estimate
++ * belongs to the running turn: it starts with the turn's own streamed items and is
++ * gone at rest.
 + */
 +export function ClaveFooterMeters({
 +  threadRef,
@@ -909,22 +1133,26 @@ index 0000000000..effa34d98a
 +  readonly threadKey?: string | null;
 +}) {
 +  const visibleTurnItems = useQuietThreadVisibleTurnItems(threadRef);
-+  // The running turn's own assistant row: a finished turn's text is not this turn's output.
-+  const assistantItemId =
++  // The running turn's own newest streamed item: its thinking as well as its answers
++  // are output the model is producing now, and a finished turn's text is not.
++  const liveItemId =
 +    running && activeRunId !== null
 +      ? visibleTurnItems.findLast(
-+          (row) => row.item.type === "assistant_message" && row.item.runId === activeRunId,
++          (row) =>
++            (row.item.type === "assistant_message" || row.item.type === "reasoning") &&
++            row.item.runId === activeRunId,
 +        )?.item.id
 +      : undefined;
-+  const assistantText = useAssistantMessageText(threadRef, assistantItemId);
++  const liveText = useTurnItemText(threadRef, liveItemId);
 +  const estimatedTokens =
-+    running && assistantText !== null ? estimateOutputTokensFromText(assistantText) : null;
++    running && liveText !== null ? estimateOutputTokensFromText(liveText) : null;
 +  return (
 +    <>
 +      <ClaveThroughput
 +        running={running}
 +        outputTokens={outputTokens}
 +        estimatedOutputTokens={estimatedTokens}
++        estimatedSegmentKey={liveItemId ?? null}
 +        lastTurn={lastTurn ?? null}
 +        threadKey={threadKey ?? null}
 +        className="mr-2"
@@ -939,10 +1167,10 @@ index 0000000000..effa34d98a
 +}
 diff --git a/apps/web/src/components/chat/ClaveThroughput.browser.test.tsx b/apps/web/src/components/chat/ClaveThroughput.browser.test.tsx
 new file mode 100644
-index 0000000000..eab3549c14
+index 0000000000..83ba74df1b
 --- /dev/null
 +++ b/apps/web/src/components/chat/ClaveThroughput.browser.test.tsx
-@@ -0,0 +1,188 @@
+@@ -0,0 +1,337 @@
 +import { describe, expect, it, vi } from "vite-plus/test";
 +
 +import { act, fakeTimers, render } from "../../../test/render";
@@ -988,8 +1216,8 @@ index 0000000000..eab3549c14
 +    const element = meter(screen.container);
 +    expect(element?.textContent).toContain("tok/s");
 +    expect(element?.getAttribute("data-running")).toBe("true");
-+    // A live count draws a filled curve over the rail; the rest state keeps the bare rail.
-+    expect(element?.querySelectorAll("path")).toHaveLength(2);
++    // A live count draws a trace over the rail; the rest state keeps the bare rail.
++    expect(element?.querySelector("path")).not.toBeNull();
 +  });
 +
 +  it("gives the curve its rises and dips from the clock, not from each report", async () => {
@@ -1118,6 +1346,155 @@ index 0000000000..eab3549c14
 +    expect(element?.querySelector("path")).not.toBeNull();
 +  });
 +
++  it("reads the live text while a provider only reports once per message", async () => {
++    using _timers = fakeTimers();
++    vi.setSystemTime(BASE);
++    const screen = await render(
++      <ClaveThroughput
++        running
++        outputTokens={758}
++        estimatedOutputTokens={0}
++        estimatedSegmentKey="reasoning-1"
++        threadKey="a"
++      />,
++    );
++    await tick(SAMPLE_MS);
++    await screen.rerender(
++      <ClaveThroughput
++        running
++        outputTokens={758}
++        estimatedOutputTokens={25}
++        estimatedSegmentKey="reasoning-1"
++        threadKey="a"
++      />,
++    );
++    await settle();
++
++    const element = meter(screen.container);
++    expect(element?.getAttribute("data-source")).toBe("live-estimate");
++    expect(element?.textContent).toContain("~");
++    expect(element?.querySelector("path")).not.toBeNull();
++  });
++
++  it("keeps a stream's exact provider count over the text estimate", async () => {
++    using _timers = fakeTimers();
++    vi.setSystemTime(BASE);
++    const screen = await render(
++      <ClaveThroughput
++        running
++        outputTokens={0}
++        estimatedOutputTokens={0}
++        estimatedSegmentKey="text-1"
++        threadKey="a"
++      />,
++    );
++    for (let tokens = 20; tokens <= 120; tokens += 20) {
++      await tick(SAMPLE_MS);
++      await screen.rerender(
++        <ClaveThroughput
++          running
++          outputTokens={tokens}
++          estimatedOutputTokens={tokens * 3}
++          estimatedSegmentKey="text-1"
++          threadKey="a"
++        />,
++      );
++    }
++    await tick(SAMPLE_MS);
++
++    const element = meter(screen.container);
++    expect(element?.getAttribute("data-source")).toBe("live");
++    expect(element?.textContent).not.toContain("~");
++    expect(element?.querySelector("path")).not.toBeNull();
++  });
++
++  it("reads the running turn's average during a pause, not the last turn's", async () => {
++    using _timers = fakeTimers();
++    vi.setSystemTime(BASE);
++    const lastTurn = { outputTokens: 600, startedAt: BASE - 20_000, completedAt: BASE };
++    const screen = await render(
++      <ClaveThroughput
++        running
++        outputTokens={0}
++        estimatedOutputTokens={0}
++        estimatedSegmentKey="text-1"
++        threadKey="a"
++        lastTurn={lastTurn}
++      />,
++    );
++    await tick(SAMPLE_MS);
++    await screen.rerender(
++      <ClaveThroughput
++        running
++        outputTokens={100}
++        estimatedOutputTokens={100}
++        estimatedSegmentKey="text-1"
++        threadKey="a"
++        lastTurn={lastTurn}
++      />,
++    );
++    await settle();
++    expect(meter(screen.container)?.getAttribute("data-source")).not.toBe("turn");
++
++    // The model is quiet for longer than the sample window while a tool runs.
++    for (let index = 0; index < 30; index += 1) await tick(SAMPLE_MS);
++    const element = meter(screen.container);
++    expect(element?.getAttribute("data-source")).toBe("run");
++    expect(element?.textContent).toMatch(/\d/);
++    // 100 tokens in about 6.4s is not the finished turn's 30 tok/s average.
++    expect(element?.textContent).not.toContain("30");
++  });
++
++  it("carries the text estimate across messages of the same turn", async () => {
++    using _timers = fakeTimers();
++    vi.setSystemTime(BASE);
++    const screen = await render(
++      <ClaveThroughput
++        running
++        outputTokens={null}
++        estimatedOutputTokens={0}
++        estimatedSegmentKey="reasoning-1"
++        threadKey="a"
++      />,
++    );
++    await tick(SAMPLE_MS);
++    await screen.rerender(
++      <ClaveThroughput
++        running
++        outputTokens={null}
++        estimatedOutputTokens={100}
++        estimatedSegmentKey="reasoning-1"
++        threadKey="a"
++      />,
++    );
++    await settle(2);
++    // The next message starts its own count; the earlier message still belongs to this turn.
++    await screen.rerender(
++      <ClaveThroughput
++        running
++        outputTokens={null}
++        estimatedOutputTokens={0}
++        estimatedSegmentKey="assistant-1"
++        threadKey="a"
++      />,
++    );
++    await tick(SAMPLE_MS);
++    await screen.rerender(
++      <ClaveThroughput
++        running
++        outputTokens={null}
++        estimatedOutputTokens={100}
++        estimatedSegmentKey="assistant-1"
++        threadKey="a"
++      />,
++    );
++    await settle();
++
++    const element = meter(screen.container);
++    expect(element?.getAttribute("data-source")).toBe("live-estimate");
++    expect(element?.getAttribute("title")).toContain("200 output tokens so far");
++  });
++
 +  it("forgets the measurement when the thread changes", async () => {
 +    using _timers = fakeTimers();
 +    vi.setSystemTime(BASE);
@@ -1133,59 +1510,61 @@ index 0000000000..eab3549c14
 +});
 diff --git a/apps/web/src/components/chat/ClaveThroughput.tsx b/apps/web/src/components/chat/ClaveThroughput.tsx
 new file mode 100644
-index 0000000000..74c028f01b
+index 0000000000..5a450fc283
 --- /dev/null
 +++ b/apps/web/src/components/chat/ClaveThroughput.tsx
-@@ -0,0 +1,199 @@
+@@ -0,0 +1,270 @@
 +import { useGT } from "gt-react";
 +import { useEffect, useRef, useState } from "react";
 +import {
 +  advanceThroughputCounter,
 +  appendThroughputSample,
 +  averageThroughput,
++  EMPTY_THROUGHPUT_MEASURE,
 +  formatThroughput,
 +  INITIAL_THROUGHPUT_COUNTER,
++  pruneThroughputSamples,
++  readLiveThroughput,
++  readRestingThroughput,
++  readRunningThroughput,
 +  THROUGHPUT_SAMPLE_INTERVAL_MS,
 +  throughputSparklineArea,
 +  throughputSparklinePath,
-+  throughputTokensPerSecond,
-+  type ThroughputSample,
++  type ThroughputCounter,
++  type ThroughputMeasure,
 +} from "../../claveThroughput";
 +import { cn } from "../../lib/utils";
-+
-+interface ThroughputStreams {
-+  readonly provider: readonly ThroughputSample[];
-+  readonly estimate: readonly ThroughputSample[];
-+}
-+
-+const EMPTY_STREAMS: ThroughputStreams = { provider: [], estimate: [] };
 +
 +/**
 + * Clave: how fast the model is writing, in the composer footer.
 + *
-+ * It keeps two measurements of the same turn: the output count the provider reports and
-+ * the count the written text implies, for providers that report nothing while they write.
-+ * Each is read on a 200 ms clock as the slope of its own recent window; the provider's
-+ * count wins when it can be read, and the text's estimate takes over when it cannot,
-+ * marked with a tilde. Both counters can drop when a provider starts a new message mid-turn,
-+ * so both are carried into a rising total instead of being thrown away.
++ * The meter keeps two measurements of the running turn. The text stream — assistant
++ * answers and reasoning alike — is sampled on a 200 ms clock, so it has the shape of
++ * what is being written now: bursts rise, pauses dip. The provider's own output count
++ * is recorded when it moves; providers that report it like a stream give the exact
++ * figure, while providers that report once per message only inform the turn's average.
 + *
-+ * The trace of the finished turn stays on the rail when the turn ends, and the last
-+ * finished turn's tokens and wall time stand in after a reload, when there is no trace to
-+ * keep. No measurement, no meter.
++ * While text is being written the live curve is shown, marked with a tilde when it is
++ * the text's estimate. During a tool call or a silent pause neither source is moving,
++ * so the meter reads the speed of the turn so far instead of freezing or inventing a
++ * line. When the turn ends its trace stays on the rail, and a reload falls back to the
++ * last finished turn's tokens and wall time. No measurement, no meter.
 + */
 +export function ClaveThroughput({
 +  running,
 +  outputTokens,
 +  estimatedOutputTokens,
++  estimatedSegmentKey,
 +  lastTurn,
 +  threadKey,
 +  className,
 +}: {
 +  readonly running: boolean;
 +  readonly outputTokens: number | null;
-+  /** What the text on screen implies, for a provider that reports no counts mid-turn. */
++  /** What the live text implies, for a provider that reports no counts mid-turn. */
 +  readonly estimatedOutputTokens?: number | null;
++  /** Which message the estimate belongs to, so its tokens carry across messages. */
++  readonly estimatedSegmentKey?: string | null;
 +  /** The turn that already finished, so a reload has a figure before the next one runs. */
 +  readonly lastTurn?: {
 +    readonly outputTokens: number | null;
@@ -1197,88 +1576,157 @@ index 0000000000..74c028f01b
 +  readonly className?: string;
 +}) {
 +  const gt = useGT();
-+  const [streams, setStreams] = useState<ThroughputStreams>(EMPTY_STREAMS);
-+  const rawRef = useRef<{ provider: number | null; estimate: number | null }>({
++  const [measure, setMeasure] = useState<ThroughputMeasure>(EMPTY_THROUGHPUT_MEASURE);
++  const rawRef = useRef<{
++    provider: number | null;
++    estimate: number | null;
++    segment: string | null;
++  }>({
 +    provider: outputTokens,
 +    estimate: estimatedOutputTokens ?? null,
++    segment: estimatedSegmentKey ?? null,
 +  });
-+  rawRef.current = { provider: outputTokens, estimate: estimatedOutputTokens ?? null };
-+  const providerCounterRef = useRef(INITIAL_THROUGHPUT_COUNTER);
-+  const estimateCounterRef = useRef(INITIAL_THROUGHPUT_COUNTER);
++  useEffect(() => {
++    rawRef.current = {
++      provider: outputTokens,
++      estimate: estimatedOutputTokens ?? null,
++      segment: estimatedSegmentKey ?? null,
++    };
++  });
++  const measureRef = useRef<ThroughputMeasure>(EMPTY_THROUGHPUT_MEASURE);
++  const providerCounterRef = useRef<ThroughputCounter>(INITIAL_THROUGHPUT_COUNTER);
++  const estimateCounterRef = useRef<{ counter: ThroughputCounter; segment: string | null } | null>(
++    null,
++  );
++
++  const reset = (at: number | null) => {
++    providerCounterRef.current = INITIAL_THROUGHPUT_COUNTER;
++    estimateCounterRef.current = null;
++    const next: ThroughputMeasure = {
++      ...EMPTY_THROUGHPUT_MEASURE,
++      startedAt: at,
++      now: at,
++    };
++    measureRef.current = next;
++    setMeasure(next);
++  };
 +
 +  // A different thread has its own turns; a measurement from the last one would lie.
 +  useEffect(() => {
-+    providerCounterRef.current = INITIAL_THROUGHPUT_COUNTER;
-+    estimateCounterRef.current = INITIAL_THROUGHPUT_COUNTER;
-+    setStreams(EMPTY_STREAMS);
++    reset(null);
 +  }, [threadKey]);
 +
 +  // Sampling on a clock rather than on every token is what gives the trace its rises
-+  // and dips: a steady stream still arrives in bursts, and a pause reads as a dip. When
-+  // the turn ends the samples stay put so its shape remains readable.
++  // and dips: a steady stream still arrives in bursts, and a pause reads as a dip.
 +  useEffect(() => {
 +    if (!running) return;
-+    providerCounterRef.current = INITIAL_THROUGHPUT_COUNTER;
-+    estimateCounterRef.current = INITIAL_THROUGHPUT_COUNTER;
-+    setStreams(EMPTY_STREAMS);
++    reset(Date.now());
 +    const takeSample = () => {
 +      const at = Date.now();
 +      const raw = rawRef.current;
-+      const providerNext =
-+        raw.provider === null
-+          ? null
-+          : advanceThroughputCounter(providerCounterRef.current, raw.provider);
-+      if (providerNext !== null) providerCounterRef.current = providerNext.counter;
-+      const estimateNext =
-+        raw.estimate === null
-+          ? null
-+          : advanceThroughputCounter(estimateCounterRef.current, raw.estimate);
-+      if (estimateNext !== null) estimateCounterRef.current = estimateNext.counter;
-+      setStreams((current) => ({
-+        provider:
-+          providerNext === null
-+            ? current.provider
-+            : appendThroughputSample(current.provider, { at, tokens: providerNext.tokens }),
-+        estimate:
-+          estimateNext === null
-+            ? current.estimate
-+            : appendThroughputSample(current.estimate, { at, tokens: estimateNext.tokens }),
-+      }));
++      const previousMeasure = measureRef.current;
++
++      let provider = previousMeasure.provider;
++      if (raw.provider !== null) {
++        const next = advanceThroughputCounter(providerCounterRef.current, raw.provider);
++        providerCounterRef.current = next.counter;
++        const previousTokens = provider.tokens;
++        if (previousTokens === null) {
++          provider = {
++            tokens: next.tokens,
++            samples: appendThroughputSample([], { at, tokens: next.tokens }),
++            advancedAt: null,
++          };
++        } else if (next.tokens > previousTokens) {
++          provider = {
++            tokens: next.tokens,
++            samples: appendThroughputSample(provider.samples, { at, tokens: next.tokens }),
++            advancedAt: at,
++          };
++        } else {
++          provider = {
++            ...provider,
++            samples: pruneThroughputSamples(provider.samples, at),
++          };
++        }
++      } else {
++        provider = { ...provider, samples: pruneThroughputSamples(provider.samples, at) };
++      }
++
++      let estimate = previousMeasure.estimate;
++      if (raw.estimate !== null) {
++        const previousCounter = estimateCounterRef.current;
++        let counter: ThroughputCounter;
++        if (previousCounter === null) {
++          counter = advanceThroughputCounter(INITIAL_THROUGHPUT_COUNTER, raw.estimate).counter;
++        } else if (previousCounter.segment !== raw.segment && previousCounter.counter.last !== null) {
++          const base = previousCounter.counter.base + previousCounter.counter.last;
++          counter = { base, last: raw.estimate };
++        } else {
++          counter = advanceThroughputCounter(previousCounter.counter, raw.estimate).counter;
++        }
++        estimateCounterRef.current = { counter, segment: raw.segment };
++        const tokens = counter.base + (counter.last ?? 0);
++        const previousTokens = estimate.tokens;
++        estimate = {
++          tokens,
++          samples: appendThroughputSample(estimate.samples, { at, tokens }),
++          advancedAt: previousTokens !== null && tokens > previousTokens ? at : estimate.advancedAt,
++        };
++      } else {
++        estimate = { ...estimate, samples: pruneThroughputSamples(estimate.samples, at) };
++      }
++
++      let nextMeasure: ThroughputMeasure = {
++        provider,
++        estimate,
++        startedAt: previousMeasure.startedAt ?? at,
++        now: at,
++        lastLiveSource: previousMeasure.lastLiveSource,
++      };
++      const live = readLiveThroughput(nextMeasure);
++      if (live !== null) {
++        nextMeasure = { ...nextMeasure, lastLiveSource: live.source };
++      }
++      measureRef.current = nextMeasure;
++      setMeasure(nextMeasure);
 +    };
 +    takeSample();
 +    const timer = window.setInterval(takeSample, THROUGHPUT_SAMPLE_INTERVAL_MS);
 +    return () => window.clearInterval(timer);
 +  }, [running, threadKey]);
 +
-+  const providerRate = throughputTokensPerSecond(streams.provider);
-+  const estimateRate = throughputTokensPerSecond(streams.estimate);
-+  const rate = providerRate ?? estimateRate;
-+  const estimated = providerRate === null && estimateRate !== null;
-+  const shownSamples = providerRate !== null ? streams.provider : streams.estimate;
-+  const average =
-+    rate === null
-+      ? averageThroughput({
-+          tokens: lastTurn?.outputTokens ?? null,
-+          startedAt: lastTurn?.startedAt ?? null,
-+          completedAt: lastTurn?.completedAt ?? null,
-+        })
-+      : null;
-+  const measured = rate ?? average;
-+  if (measured === null) return null;
++  const reading = running ? readRunningThroughput(measure) : readRestingThroughput(measure);
++  const tokensPerSecond =
++    reading?.tokensPerSecond ??
++    averageThroughput({
++      tokens: lastTurn?.outputTokens ?? null,
++      startedAt: lastTurn?.startedAt ?? null,
++      completedAt: lastTurn?.completedAt ?? null,
++    });
++  if (tokensPerSecond === null) return null;
 +
-+  const shown = formatThroughput(measured);
++  const shown = formatThroughput(tokensPerSecond);
 +  if (shown === "") return null;
 +
-+  const live = rate !== null;
-+  const trace = live ? throughputSparklinePath(shownSamples, 32, 9) : "";
-+  const area = live ? throughputSparklineArea(shownSamples, 32, 9) : "";
++  const source = reading?.source ?? "turn";
++  const estimated = source === "live-estimate" || source === "run-estimate";
++  const live = source === "live" || source === "live-estimate";
++  const samples = reading?.samples ?? [];
++  const trace = live ? throughputSparklinePath(samples, 32, 9) : "";
++  const area = live ? throughputSparklineArea(samples, 32, 9) : "";
 +  const value = estimated ? `~${shown}` : shown;
-+  const counted = live ? Math.round(shownSamples.at(-1)?.tokens ?? 0) : null;
-+  const rateDetail = estimated
-+    ? gt`About ${{ rate: shown }} tokens per second, estimated from the text being written`
-+    : live
-+      ? gt`${{ rate: value }} tokens per second`
-+      : gt`${{ rate: value }} tokens per second, averaged over the last turn`;
++  const counted = reading?.tokens == null ? null : Math.round(reading.tokens);
++  const rateDetail =
++    source === "live-estimate"
++      ? gt`About ${{ rate: shown }} tokens per second, estimated from the text being written`
++      : source === "live"
++        ? gt`${{ rate: value }} tokens per second`
++        : source === "run-estimate"
++          ? gt`About ${{ rate: shown }} tokens per second, averaged over the text written this turn so far`
++          : source === "run"
++            ? gt`${{ rate: value }} tokens per second, averaged over this turn so far`
++            : gt`${{ rate: value }} tokens per second, averaged over the last turn`;
 +  const tokensDetail =
 +    counted === null
 +      ? null
@@ -1291,7 +1739,7 @@ index 0000000000..74c028f01b
 +    <span
 +      data-clave-throughput
 +      data-running={running ? "true" : "false"}
-+      data-source={live ? (estimated ? "live-estimate" : "live") : "turn"}
++      data-source={source}
 +      className={cn(
 +        "inline-flex select-none items-center gap-1.5 px-1 text-[11px] leading-none text-muted-foreground",
 +        className,
@@ -4576,6 +5024,29 @@ index c447d6c9c3..2ff3b1aeba 100644
  
  import { trackKeyboardLayout } from "./keyboardLayout";
  import { hasCloudPublicConfig, resolveCloudPublicConfig } from "./cloud/publicConfig";
+diff --git a/apps/web/src/state/entities.ts b/apps/web/src/state/entities.ts
+index 12e84f1a84..0bc1d873bb 100644
+--- a/apps/web/src/state/entities.ts
++++ b/apps/web/src/state/entities.ts
+@@ -277,6 +277,18 @@ export function useAssistantMessageText(
+   );
+ }
+ 
++/** An assistant or reasoning item's live text, for what a turn is writing now. */
++export function useTurnItemText(
++  ref: ScopedThreadRef | null,
++  itemId: string | undefined,
++): string | null {
++  return useAtomValue(
++    ref === null || itemId === undefined
++      ? EMPTY_ASSISTANT_MESSAGE_TEXT_ATOM
++      : environmentThreadDetails.turnItemTextAtom(ref, itemId),
++  );
++}
++
+ /** Visible turn items without their streamed text; see ThreadStructure. */
+ export function useQuietThreadVisibleTurnItems(
+   ref: ScopedThreadRef | null,
 diff --git a/clave/theme.json b/clave/theme.json
 new file mode 100644
 index 0000000000..2bbcdab066
@@ -4653,3 +5124,79 @@ index 0000000000..2bbcdab066
 +  },
 +  "css": ":root{--pk-rule:rgba(255,255,255,0.07);--pk-rule-strong:rgba(255,255,255,0.12);--pk-accent:#A78BFA}\n\nbody,[data-slot=\"sidebar\"]{font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased}\nsvg.lucide{stroke-width:1.5}\n::selection{background:#A78BFA;color:#0A0A0A}\n\n[data-thread-item],[data-slot=\"button\"],[data-slot=\"input\"],[data-slot=\"select-trigger\"],[data-slot=\"dialog-popup\"],[data-slot=\"popover-popup\"],[data-slot=\"menu-popup\"],[data-slot=\"tooltip-popup\"],[data-slot=\"composer-host\"],[data-thread-details-card],[data-user-message-bubble],.chat-markdown-codeblock{border-radius:2px!important}\n[data-slot=\"popover-popup\"],[data-slot=\"menu-popup\"],[data-slot=\"dialog-popup\"],[data-slot=\"tooltip-popup\"],[data-thread-details-card],[data-slot=\"composer-host\"]{box-shadow:none!important;border:1px solid var(--pk-rule-strong)}\n[data-slot=\"composer-host\"]{background:transparent!important}\n[data-slot=\"composer-host\"]:focus-within{border-color:var(--pk-accent)}\n[data-user-message-bubble]{border:1px solid var(--pk-rule-strong);background:transparent!important}\n.chat-markdown-codeblock{border:1px solid var(--pk-rule)}\n[data-slot=\"button\"]:focus-visible,[data-slot=\"input\"]:focus-visible,[data-slot=\"switch\"]:focus-visible{outline:1px solid var(--pk-accent);outline-offset:2px}\n[data-slot=\"menu-popup\"] [role=\"option\"],[data-slot=\"menu-popup\"] [role=\"menuitem\"],[data-slot=\"popover-popup\"] [role=\"option\"]{border-radius:2px!important}\n::-webkit-scrollbar{width:10px;height:10px}\n::-webkit-scrollbar-track{background:transparent}\n::-webkit-scrollbar-thumb{background:var(--pk-rule-strong);border:3px solid transparent;background-clip:content-box}\n::-webkit-scrollbar-thumb:hover{background:var(--pk-accent);background-clip:content-box}"
 +}
+diff --git a/packages/client-runtime/src/state/threadDetail.ts b/packages/client-runtime/src/state/threadDetail.ts
+index d9ac6260fe..88ff218faa 100644
+--- a/packages/client-runtime/src/state/threadDetail.ts
++++ b/packages/client-runtime/src/state/threadDetail.ts
+@@ -411,26 +411,42 @@ export function createEnvironmentThreadDetailAtoms<E>(
+     );
+   });
+ 
+-  const assistantMessageTextAtomFamily = Atom.family((key: string) => {
+-    const separator = key.lastIndexOf("\u0000");
+-    const thread = key.slice(0, separator);
+-    const itemId = key.slice(separator + 1);
+-    let previous = EMPTY_VISIBLE_TURN_ITEMS;
+-    let index = -1;
+-    return Atom.make((get) => {
+-      const rows = get(visibleTurnItemsAtomFamily(thread));
+-      // A delta that replaced only this row keeps it, and every earlier row, where it was.
+-      if (
+-        getProjectionArrayReplacementIndex(previous, rows) !== index ||
+-        rows[index]?.item.id !== itemId
+-      ) {
+-        index = rows.findIndex((visibleItem) => visibleItem.item.id === itemId);
+-      }
+-      previous = rows;
+-      const item = rows[index]?.item;
+-      return item?.type === "assistant_message" ? item.text : null;
+-    }).pipe(Atom.setIdleTTL(0), Atom.withLabel(`environment-thread-assistant-message-text:${key}`));
+-  });
++  const streamedItemTextAtomFamily = (
++    label: string,
++    readText: (item: TurnItem) => string | null,
++  ) =>
++    Atom.family((key: string) => {
++      const separator = key.lastIndexOf("\u0000");
++      const thread = key.slice(0, separator);
++      const itemId = key.slice(separator + 1);
++      let previous = EMPTY_VISIBLE_TURN_ITEMS;
++      let index = -1;
++      return Atom.make((get) => {
++        const rows = get(visibleTurnItemsAtomFamily(thread));
++        // A delta that replaced only this row keeps it, and every earlier row, where it was.
++        if (
++          getProjectionArrayReplacementIndex(previous, rows) !== index ||
++          rows[index]?.item.id !== itemId
++        ) {
++          index = rows.findIndex((visibleItem) => visibleItem.item.id === itemId);
++        }
++        previous = rows;
++        const item = rows[index]?.item;
++        return item === undefined ? null : readText(item);
++      }).pipe(
++        Atom.setIdleTTL(0),
++        Atom.withLabel(`environment-thread-${label}:${key}`),
++      );
++    });
++
++  const assistantMessageTextAtomFamily = streamedItemTextAtomFamily(
++    "assistant-message-text",
++    (item) => (item.type === "assistant_message" ? item.text : null),
++  );
++
++  const turnItemTextAtomFamily = streamedItemTextAtomFamily("turn-item-text", (item) =>
++    item.type === "assistant_message" || item.type === "reasoning" ? item.text : null,
++  );
+ 
+   const queueWorkflowAtomFamily = Atom.family((key: string) => {
+     let previous: Pick<
+@@ -692,6 +708,8 @@ export function createEnvironmentThreadDetailAtoms<E>(
+       timelineVisibleTurnItemsAtomFamily(threadKey(ref)),
+     assistantMessageTextAtom: (ref: ScopedThreadRef, itemId: string) =>
+       assistantMessageTextAtomFamily(`${threadKey(ref)}\u0000${itemId}`),
++    turnItemTextAtom: (ref: ScopedThreadRef, itemId: string) =>
++      turnItemTextAtomFamily(`${threadKey(ref)}\u0000${itemId}`),
+     statusAtom: (ref: ScopedThreadRef) => statusAtomFamily(threadKey(ref)),
+     sequenceAtom: (ref: ScopedThreadRef) => sequenceAtomFamily(threadKey(ref)),
+     errorAtom: (ref: ScopedThreadRef) => errorAtomFamily(threadKey(ref)),

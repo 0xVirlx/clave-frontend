@@ -88,15 +88,15 @@ macOS and available to rebind anywhere.
 **Speed, in view.** `tok/s 42` sits beside the context meter and shares its
 rail: the same 32×3 hairline, with a filled curve riding on it while the turn
 runs and staying there when it finishes, so the shape of the last turn is still
-readable. The meter samples both the output count the provider reports and the
-count the written text implies on a 200 ms clock, which is what gives the curve
-its rises and dips: text arrives in bursts, and a pause reads as a dip. The
-provider's count wins when it can be read, even when a per-message count starts
-over mid-turn: the peak is carried forward into a rising total. A provider that
-only reports a total at the end still writes text, and that text is a
-measurement of its own at four characters to the token; the estimate is marked
-with a tilde, says on hover that it is one, and never counts a previous turn's
-text. Where there is neither, it reads the last finished turn from its token
+readable. The meter samples the text being written — reasoning as well as
+answers — on a 200 ms clock, so the curve rises and dips with the writing and a
+pause reads as a dip; the figure is an estimate at four characters to the token
+and carries a tilde. When a provider reports its output count like a stream, the
+exact figure wins, without the tilde. A provider that reports once per message,
+as Pi does, arrives in batches: its counts inform the turn's speed so far, and
+during a tool call or another quiet stretch, when no text is moving, the meter
+reads that running average instead of freezing or repeating the last turn's
+average. Where there is neither, it reads the last finished turn from its token
 count and its wall time, which is an average and says so. Nothing is invented:
 with no measurement to stand on the meter stays away, and it forgets the last
 number when you change threads.
