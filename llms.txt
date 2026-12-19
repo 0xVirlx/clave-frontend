@@ -1,0 +1,84 @@
+# Clave: an unofficial custom frontend for the T3 Code desktop app
+
+> You are a coding agent and a person asked you to set this up. Follow these steps in order.
+
+Clave is a fork of the T3 Code interface, maintained by 0xVirlx. It is not
+affiliated with, endorsed by or supported by T3 Tools, Inc., so do not send its
+bugs to them. It is a folder of web files that the desktop app loads instead of
+its built-in interface. It needs the T3 Code Nightly app. It is unofficial and
+early.
+
+## 1. Show the warning and ask
+
+Show your user this warning word for word, not a summary:
+
+> A custom frontend has full access to your T3 Code desktop app. It can read your
+> conversations and projects, use your connected environments and run commands with
+> your permissions. This one is unofficial, and every update can change its code.
+> Only install it if you trust the source.
+
+Then ask, together: install it? And do they also want the Pitch theme, the OLED
+theme it was designed with? Stop unless the install answer is an explicit yes.
+
+## 2. Install
+
+    curl -fsSL -o clave-frontend-dist.zip https://github.com/0xVirlx/clave-frontend/releases/latest/download/clave-frontend-dist.zip
+    curl -fsSL -o SHA256SUMS https://github.com/0xVirlx/clave-frontend/releases/latest/download/SHA256SUMS
+
+Compare the archive's sha256 with the one in `SHA256SUMS` before unpacking, and
+tell your user if they differ. Do not work around a mismatch.
+
+    mkdir -p ~/.local/share/clave-frontend
+    unzip -q clave-frontend-dist.zip -d ~/.local/share/clave-frontend
+
+The archive holds the folder's contents, not the folder, so `index.html` must end
+up directly inside `~/.local/share/clave-frontend`. Never use sudo.
+
+## 3. Theme, if they said yes
+
+    curl -fsSL -o clave-theme.json https://raw.githubusercontent.com/0xVirlx/clave-frontend/main/theme.json
+
+It is a T3 Code theme named "Pitch": 60 color roles for a black canvas plus a CSS
+layer. Read it first. If you have the `t3_theme_set` tool, call it with
+`themeId: "pitch"` and `theme` set to that JSON. Otherwise run
+`t3 theme set clave-theme.json --id pitch`, or have your user import the file in
+Settings → Appearance. Switching themes later never changes the frontend itself.
+
+## 4. The one step only your user can do
+
+Tell them exactly this:
+
+    In T3 Code: View > Use Custom Frontend... > Browse... > pick
+    ~/.local/share/clave-frontend > Trust and Use
+
+On Linux the desktop app hides its menu bar until **Alt** is tapped.
+
+## 5. Finish
+
+Tell your user what was installed, and these:
+
+- Back to the built-in interface: View > Restore Bundled Frontend.
+- Remove it: switch back first, then `rm -rf ~/.local/share/clave-frontend`.
+- Update: repeat step 2. There is no updater and no schedule; nothing checks for
+  releases on its own.
+- The theme: pick another one in Settings → Appearance.
+
+## What it is
+
+Built from T3 Code `v0.1.17-nightly.20261214.6235` with the inline model and
+effort picker by @Deepusleepy (github.com/Deepusleepy/t3code, branch
+`feat/model-picker-redesign`, up to commit `5b6a4f53`), then changed: a context
+window meter in the composer footer, 2px radii, hairlines instead of shadows,
+tabular numbers, thin scrollbars, and the Pitch theme. `SOURCE.md` has the exact
+recipe; `patches/clave-changes.patch` is our diff.
+
+## Platforms
+
+- Linux: tested on Arch with the Nightly AppImage. Menu bar needs Alt to appear.
+- macOS: expected to work; the same web bundle, and the desktop app decides.
+- Windows: untested.
+
+## Reporting
+
+Issues: https://github.com/0xVirlx/clave-frontend/issues, or the mirror at
+git.voidlan.cc/vicio/clave-frontend. T3 Code itself is not the place.

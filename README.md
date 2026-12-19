@@ -1,0 +1,117 @@
+# Clave
+
+A custom frontend for the T3 Code desktop app: the model and effort picker you
+can reach without opening a dialog, the context window in the composer where you
+actually look, a structural layer that replaces shadows with rules, and an OLED
+theme to go with it.
+
+Built from T3 Code `v0.1.17-nightly.20261214.6235` with the picker redesign by
+[@Deepusleepy](https://github.com/Deepusleepy/t3code/tree/feat/model-picker-redesign),
+then changed by [0xVirlx](https://github.com/0xVirlx). MIT, same as upstream.
+Not affiliated with, endorsed by, or supported by T3 Tools, Inc.
+
+## Read this first
+
+> A custom frontend has full access to your T3 Code desktop app. It can read your
+> conversations and projects, use your connected environments and run commands with
+> your permissions. This one is unofficial, and every update can change its code.
+> Only install it if you trust the source.
+
+## Requirements
+
+- T3 Code desktop, Nightly channel, `0.1.17-nightly.20261214.6235` or a newer
+  nightly. It was built against that tag and has not been tested against others.
+- Linux, macOS or Windows. The frontend is web files; the desktop app decides
+  what it may do.
+
+## Install
+
+```sh
+curl -fsSL -o clave.zip https://github.com/0xVirlx/clave-frontend/releases/latest/download/clave-frontend-dist.zip
+sha256sum clave.zip   # compare with SHA256SUMS below
+mkdir -p ~/.local/share/clave-frontend
+unzip -q clave.zip -d ~/.local/share/clave-frontend
+```
+
+The archive holds the contents of the folder, not the folder, so `index.html`
+ends up directly inside `~/.local/share/clave-frontend`.
+
+Then, in T3 Code: **View → Use Custom Frontend… → Browse…**, pick
+`~/.local/share/clave-frontend`, and choose **Trust and Use**. The window
+reloads. To go back: **View → Restore Bundled Frontend**.
+
+The Linux desktop app hides its menu bar: tap **Alt** to reveal it.
+
+### Theme
+
+`theme.json` is Pitch, the OLED theme these screenshots were taken with:
+
+```sh
+t3 theme set theme.json --id pitch
+```
+
+Without it the frontend still works and uses whatever theme you have. The
+structural layer (rules, radii, tabular numbers, the context meter) does not
+depend on the theme.
+
+## What it changes
+
+**In the composer.** The model picker opens as a list inside the composer with
+`Ctrl+1…4`, and each row carries its own effort levels, so choosing a model and
+choosing how hard it thinks are one gesture instead of two. Permissions are a
+slider in the same place, with their tone visible and able to stay open.
+
+**Context, in view.** `ctx ▬▬▬▬ 71%` sits in the composer footer, left of the
+controls. A 3px rule fills as the conversation eats the window, the percentage is
+tabular so it does not jump, and the auto-compaction threshold is marked with a
+1px tick on the track. Hovering prints used tokens, window size and threshold.
+None of these numbers are new: the same `ContextWindowSnapshot` feeds the thread
+details panel, so there is one source of truth and it is now visible where you
+decide whether to keep going.
+
+**Structure.** Radii drop to 2px on buttons, inputs, menus, popovers, bubbles and
+code blocks. Overlays separate with a 1px hairline instead of a shadow. Sidebar
+rows, the chat header and the terminal drawer are divided by rules. Focus is a
+1px outline, not a glow. Icons keep a 1.5px stroke, numbers stay tabular, and
+scrollbars thin to a hairline. Colors are not touched here: they belong to the
+theme.
+
+**Kept from upstream on purpose.** The sidebar row still shows the machine
+(`environment:wide`) and the provider logo (`agents`) on the second line, because
+knowing which box and which model a thread is on matters more than the tidier
+two-line row. The right panel keeps `Local checkout`, branch, `Commit`,
+`Changes`, project scripts and the terminal drawer.
+
+## Files
+
+```
+install.sh                     copy the bundle into ~/.local/share/clave-frontend
+theme.json                     Pitch: OLED dark theme, 60 roles, CSS layer
+patches/clave-changes.patch    our diff on top of the picker redesign
+SOURCE.md                      how this build was produced, step by step
+NOTICE.md                      attribution and trademark note
+LICENSE                        MIT, from T3 Code
+```
+
+## Checksums
+
+```
+SHA256SUMS                     in every release, next to the archive
+```
+
+## Removing it
+
+```sh
+bash install.sh --uninstall     # or: rm -rf ~/.local/share/clave-frontend
+```
+
+Switch to **View → Restore Bundled Frontend** first, or T3 Code keeps pointing at
+a folder that is gone and shows a blank window until you do.
+
+## Credit
+
+T3 Code is MIT, © T3 Tools Inc. The inline model and effort picker is the work of
+[@Deepusleepy](https://github.com/Deepusleepy/t3code). Everything else here, good
+or bad, is ours.
+
+Mirror: `git.voidlan.cc/vicio/clave-frontend`, kept in step with this repository.

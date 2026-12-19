@@ -1,0 +1,372 @@
+diff --git a/apps/web/index.html b/apps/web/index.html
+index 2326e0f1..d7f78693 100644
+--- a/apps/web/index.html
++++ b/apps/web/index.html
+@@ -735,7 +735,7 @@
+       if (desktopDisplayName) document.title = desktopDisplayName;
+     </script>
+     <!-- vite.config.ts stamps the web build's channel into this title. -->
+-    <title>T3 Code</title>
++    <title>Clave</title>
+   </head>
+   <body>
+     <div id="root">
+diff --git a/apps/web/src/clave.css b/apps/web/src/clave.css
+new file mode 100644
+index 00000000..3aa27bef
+--- /dev/null
++++ b/apps/web/src/clave.css
+@@ -0,0 +1,120 @@
++/* Clave: structural layer for this custom frontend.
++   Colors belong to themes (see themes/*.json); this file only shapes the
++   interface, so any theme keeps the same quiet geometry. */
++
++:root {
++  --clave-hairline: rgba(255, 255, 255, 0.07);
++  --clave-hairline-strong: rgba(255, 255, 255, 0.13);
++}
++
++:root:not(.dark) {
++  --clave-hairline: rgba(0, 0, 0, 0.09);
++  --clave-hairline-strong: rgba(0, 0, 0, 0.16);
++}
++
++body {
++  font-variant-numeric: tabular-nums;
++  -webkit-font-smoothing: antialiased;
++}
++
++svg.lucide {
++  stroke-width: 1.5;
++}
++
++/* Square corners everywhere the app rounds something: menus, inputs, cards,
++   bubbles, code blocks. A single radius value keeps the grid honest. */
++[data-slot="button"],
++[data-slot="input"],
++[data-slot="select-trigger"],
++[data-slot="dialog-popup"],
++[data-slot="popover-popup"],
++[data-slot="menu-popup"],
++[data-slot="tooltip-popup"],
++[data-slot="composer-host"],
++[data-slot="textarea"],
++[data-thread-details-card],
++[data-user-message-bubble],
++.chat-markdown-codeblock,
++.chat-markdown-content pre,
++.chat-markdown-content code {
++  border-radius: 2px !important;
++}
++
++[data-slot="menu-popup"] [role="option"],
++[data-slot="menu-popup"] [role="menuitem"],
++[data-slot="popover-popup"] [role="option"],
++[data-slot="popover-popup"] [role="menuitem"],
++[data-slot="command-item"],
++[data-slot="list-box-item"] {
++  border-radius: 2px !important;
++}
++
++/* Overlays separate themselves with a hairline instead of a shadow. */
++[data-slot="popover-popup"],
++[data-slot="menu-popup"],
++[data-slot="dialog-popup"],
++[data-slot="tooltip-popup"],
++[data-thread-details-card],
++[data-slot="composer-host"] {
++  box-shadow: none !important;
++  border: 1px solid var(--clave-hairline-strong);
++}
++
++[data-slot="composer-host"] {
++  background: transparent !important;
++}
++
++[data-slot="composer-host"]:focus-within {
++  border-color: var(--app-theme-accent, var(--primary));
++}
++
++[data-user-message-bubble] {
++  border: 1px solid var(--clave-hairline-strong);
++  background: transparent !important;
++}
++
++.chat-markdown-codeblock,
++.chat-markdown-content pre {
++  border: 1px solid var(--clave-hairline);
++}
++
++/* Rows and panels are divided by rules, not by spacing alone. */
++[data-thread-item] {
++  border-bottom: 1px solid var(--clave-hairline);
++}
++
++[data-slot="sidebar-inner"] {
++  border-right: 1px solid var(--clave-hairline);
++}
++
++[data-chat-header] {
++  border-bottom: 1px solid var(--clave-hairline);
++}
++
++[data-thread-terminal-drawer] {
++  border-top: 1px solid var(--clave-hairline);
++}
++
++/* Focus is a rule, not a glow. */
++[data-slot="button"]:focus-visible,
++[data-slot="input"]:focus-visible,
++[data-slot="textarea"]:focus-visible,
++[data-slot="switch"]:focus-visible {
++  outline: 1px solid var(--app-theme-focus, var(--primary));
++  outline-offset: 2px;
++}
++
++::-webkit-scrollbar {
++  width: 10px;
++  height: 10px;
++}
++
++::-webkit-scrollbar-track {
++  background: transparent;
++}
++
++::-webkit-scrollbar-thumb {
++  background: var(--clave-hairline-strong);
++  border: 3px solid transparent;
++  background-clip: content-box;
++}
+diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
+index e81c8433..2b62d874 100644
+--- a/apps/web/src/components/ChatView.tsx
++++ b/apps/web/src/components/ChatView.tsx
+@@ -4415,6 +4415,7 @@ export default function ChatView(props: ChatViewProps) {
+                                     : composerBannerItems
+                                 }
+                                 resumeCompactionTokens={resumeCompactionTokens}
++                                claveContextUsage={activeContextWindow}
+                                 keepFullHistory={keepFullHistory}
+                                 onToggleKeepFullHistory={toggleKeepFullHistoryStable}
+                                 sideChatAvailable={sideChat.available}
+diff --git a/apps/web/src/components/chat/ChatComposer.tsx b/apps/web/src/components/chat/ChatComposer.tsx
+index ea0d626c..1d158eb3 100644
+--- a/apps/web/src/components/chat/ChatComposer.tsx
++++ b/apps/web/src/components/chat/ChatComposer.tsx
+@@ -4,6 +4,7 @@ import { recordingFile } from "../files/voiceWaveform";
+ import { VoiceInputSetup } from "./VoiceInputSetup";
+ import { useComposerTypingGuard } from "./useComposerTypingGuard";
+ import { insertAttachmentReferencesForDraft } from "./composerAttachmentReferences";
++import type { ContextWindowSnapshot } from "@t3tools/client-runtime/state/context-window";
+ import type { ComposerAttachmentInsertion } from "../composerAttachmentInsertion";
+ import { DESKTOP_PASTE_AS_TEXT_EVENT } from "../../lib/desktopPasteAsText";
+ import { useOwnerWindow } from "../../lib/ownerWindow";
+@@ -264,6 +265,7 @@ import {
+   ComposerRestingImagePreviews,
+ } from "./ComposerAttachmentStrip";
+ import { CollapsedComposerStopAction, ComposerPrimaryActions } from "./ComposerPrimaryActions";
++import { ClaveContextMeter } from "./ClaveContextMeter";
+ import { ComposerFooterPrimaryActions } from "./ComposerFooterControls";
+ import { ComposerPendingUserInputPanel } from "./ComposerPendingUserInputPanel";
+ import { resolveComposerMenuActiveItemId } from "./composerMenuHighlight";
+@@ -494,6 +496,8 @@ export interface ChatComposerProps {
+   /** The Scroll to end button is showing just above the composer, where the level pill floats. */
+   scrollToEndShown?: boolean;
+   resumeCompactionTokens: number | null;
++  /** Clave: the thread's context window, shown in the composer footer. */
++  claveContextUsage?: ContextWindowSnapshot | null;
+   keepFullHistory: boolean;
+   onToggleKeepFullHistory: () => void;
+   onUsageLimitsCommand?: (() => void) | undefined;
+@@ -4955,6 +4959,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+                     data-chat-composer-footer-controls="true"
+                     className={cn("relative flex min-w-0 flex-1 items-center justify-end gap-0.5")}
+                   >
++                    <ClaveContextMeter usage={props.claveContextUsage ?? null} className="mr-1" />
+                     {composerControls}
+                   </div>
+                   <ComposerFooterPrimaryActions
+diff --git a/apps/web/src/components/chat/ClaveContextMeter.tsx b/apps/web/src/components/chat/ClaveContextMeter.tsx
+new file mode 100644
+index 00000000..b6bf3304
+--- /dev/null
++++ b/apps/web/src/components/chat/ClaveContextMeter.tsx
+@@ -0,0 +1,89 @@
++import type { ContextWindowSnapshot } from "@t3tools/client-runtime/state/context-window";
++import { useGT } from "gt-react";
++import { useFormattingLocale } from "../../i18n/I18nProvider";
++import { formatContextWindowTokens } from "../../lib/contextWindow";
++import { cn } from "../../lib/utils";
++
++/**
++ * Clave: the thread's context window, in the composer footer.
++ *
++ * The same numbers the thread details panel shows, but where the decision is
++ * made: a 3px rule that fills as the conversation eats the window, the share
++ * used beside it, and the auto-compaction mark as a tick on the track. Hover
++ * spells out used, window and threshold; nothing is hidden behind a click.
++ */
++export function ClaveContextMeter({
++  usage,
++  className,
++}: {
++  readonly usage: ContextWindowSnapshot | null;
++  readonly className?: string;
++}) {
++  const gt = useGT();
++  const locale = useFormattingLocale();
++  if (usage === null) return null;
++
++  const maxTokens = usage.maxTokens != null && usage.maxTokens > 0 ? usage.maxTokens : null;
++  const used =
++    maxTokens !== null && usage.usedPercentage !== null
++      ? Math.max(0, Math.min(100, usage.usedPercentage))
++      : null;
++  const threshold = usage.autoCompactThreshold ?? null;
++  const tick =
++    maxTokens !== null && threshold !== null && threshold > 0 && threshold < maxTokens
++      ? (threshold / maxTokens) * 100
++      : null;
++
++  const label = used === null ? null : `${Math.round(used)}%`;
++  const usedTokens = formatContextWindowTokens(usage.usedTokens, locale);
++  const fill = used === null ? 0 : used;
++  const tone = used === null ? "muted" : used >= 90 ? "error" : used >= 80 ? "warning" : "accent";
++
++  const detail =
++    maxTokens !== null
++      ? gt`Context: ${{ used: usage.usedTokens.toLocaleString(locale) }} of ${{ max: maxTokens.toLocaleString(locale) }} tokens`
++      : gt`Context: ${{ tokens: usedTokens }} tokens used`;
++  const compaction =
++    threshold !== null && threshold > 0
++      ? gt`Auto-compact at ${{ tokens: formatContextWindowTokens(threshold, locale) }} tokens`
++      : null;
++
++  return (
++    <span
++      data-clave-context-meter
++      className={cn(
++        "inline-flex select-none items-center gap-1.5 px-1 text-[11px] leading-none text-muted-foreground",
++        className,
++      )}
++      title={[detail, compaction].filter(Boolean).join("\n")}
++      aria-label={[detail, compaction].filter(Boolean).join(". ")}
++      role="img"
++    >
++      <span className="uppercase tracking-[0.08em]">ctx</span>
++      <span
++        className="relative flex h-[3px] w-8 items-center overflow-hidden rounded-[1px] bg-[var(--clave-hairline-strong)]"
++        aria-hidden="true"
++      >
++        <span
++          data-tone={tone}
++          className={cn(
++            "absolute inset-y-0 left-0 transition-[width] duration-300",
++            tone === "error" && "bg-error",
++            tone === "warning" && "bg-warning",
++            tone === "accent" && "bg-[var(--app-theme-accent,var(--primary))]",
++            tone === "muted" && "bg-muted-foreground",
++          )}
++          style={{ width: `${fill}%` }}
++        />
++        {tick !== null ? (
++          <span
++            className="absolute inset-y-0 w-px bg-foreground/40"
++            style={{ left: `${tick}%` }}
++            aria-hidden="true"
++          />
++        ) : null}
++      </span>
++      <span className="tabular-nums">{label ?? usedTokens}</span>
++    </span>
++  );
++}
+diff --git a/apps/web/src/main.tsx b/apps/web/src/main.tsx
+index c447d6c9..2ff3b1ae 100644
+--- a/apps/web/src/main.tsx
++++ b/apps/web/src/main.tsx
+@@ -3,6 +3,7 @@ import ReactDOM from "react-dom/client";
+ 
+ import "@fontsource-variable/inter";
+ import "./index.css";
++import "./clave.css";
+ 
+ import { trackKeyboardLayout } from "./keyboardLayout";
+ import { hasCloudPublicConfig, resolveCloudPublicConfig } from "./cloud/publicConfig";
+diff --git a/clave/theme.json b/clave/theme.json
+new file mode 100644
+index 00000000..7cbadba9
+--- /dev/null
++++ b/clave/theme.json
+@@ -0,0 +1,70 @@
++{
++  "name": "Pitch",
++  "appearance": "dark",
++  "canvas": "#000000",
++  "accent": "#FFB03A",
++  "version": 1,
++  "colors": {
++    "chrome": "#000000",
++    "toolbar": "#000000",
++    "toolbarForeground": "#F5F5F3",
++    "toolbarBorder": "rgba(255,255,255,0.07)",
++    "toolbarControl": "#000000",
++    "toolbarControlForeground": "#CFCDC7",
++    "toolbarControlHover": "#141414",
++    "text": "#F5F5F3",
++    "textMuted": "#8C8A84",
++    "border": "rgba(255,255,255,0.07)",
++    "input": "rgba(255,255,255,0.12)",
++    "focus": "#FFB03A",
++    "accent": "#FFB03A",
++    "accentForeground": "#0A0A0A",
++    "secondary": "#141414",
++    "secondaryForeground": "#F5F5F3",
++    "muted": "#0C0C0C",
++    "mutedForeground": "#8C8A84",
++    "placeholder": "#6B6A65",
++    "secondaryLabel": "#8C8A84",
++    "iconMuted": "#7A7974",
++    "surface": "#0C0C0C",
++    "surfaceRaised": "#121212",
++    "surfaceOverlay": "#0F0F0F",
++    "error": "#E06C5F",
++    "errorForeground": "#0A0A0A",
++    "errorSurface": "#1F0F0C",
++    "warning": "#E8C468",
++    "warningForeground": "#0A0A0A",
++    "warningSurface": "#1F1808",
++    "update": "#7FB2D8",
++    "updateForeground": "#0A0A0A",
++    "updateSurface": "#0C1820",
++    "accentSurface": "#2A1D08",
++    "accentSurfaceForeground": "#FFD08A",
++    "messageSurface": "#111111",
++    "messageForeground": "#F5F5F3",
++    "messageAction": "#FFB03A",
++    "messageActionForeground": "#0A0A0A",
++    "messageActionHover": "#FFC163",
++    "codeBackground": "#0C0C0C",
++    "codeForeground": "#E8E6E0",
++    "searchMatchBackground": "#3A2A08",
++    "searchMatchForeground": "#FFE0B0",
++    "searchMatchActiveBackground": "#FFB03A",
++    "searchMatchActiveForeground": "#0A0A0A",
++    "sidebar": "#000000",
++    "sidebarForeground": "#F5F5F3",
++    "sidebarMutedForeground": "#8C8A84",
++    "sidebarControlSurface": "#0C0C0C",
++    "sidebarRowHover": "#101010",
++    "sidebarRowActive": "#181818",
++    "sidebarRowSelected": "#181818",
++    "sidebarBorder": "rgba(255,255,255,0.07)",
++    "terminalBackground": "#000000",
++    "terminalForeground": "#EDEBE5",
++    "terminalCursor": "#FFB03A",
++    "terminalSelection": "#33260F",
++    "terminalScrollbar": "#232323",
++    "terminalScrollbarHover": "#3A3A3A"
++  },
++  "css": ":root{--pk-rule:rgba(255,255,255,0.07);--pk-rule-strong:rgba(255,255,255,0.12);--pk-accent:#FFB03A}\n\nbody,[data-slot=\"sidebar\"]{font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased}\nsvg.lucide{stroke-width:1.5}\n::selection{background:#FFB03A;color:#0A0A0A}\n\n[data-slot=\"sidebar-inner\"]{border-right:1px solid var(--pk-rule)}\n[data-chat-header]{border-bottom:1px solid var(--pk-rule)}\n[data-thread-item]{border-bottom:1px solid var(--pk-rule)}\n[data-thread-terminal-drawer]{border-top:1px solid var(--pk-rule)}\n[data-thread-item],[data-slot=\"button\"],[data-slot=\"input\"],[data-slot=\"select-trigger\"],[data-slot=\"dialog-popup\"],[data-slot=\"popover-popup\"],[data-slot=\"menu-popup\"],[data-slot=\"tooltip-popup\"],[data-slot=\"composer-host\"],[data-thread-details-card],[data-user-message-bubble],.chat-markdown-codeblock{border-radius:2px!important}\n[data-slot=\"popover-popup\"],[data-slot=\"menu-popup\"],[data-slot=\"dialog-popup\"],[data-slot=\"tooltip-popup\"],[data-thread-details-card],[data-slot=\"composer-host\"]{box-shadow:none!important;border:1px solid var(--pk-rule-strong)}\n[data-slot=\"composer-host\"]{background:transparent!important}\n[data-slot=\"composer-host\"]:focus-within{border-color:var(--pk-accent)}\n[data-user-message-bubble]{border:1px solid var(--pk-rule-strong);background:transparent!important}\n.chat-markdown-codeblock{border:1px solid var(--pk-rule)}\n[data-slot=\"button\"]:focus-visible,[data-slot=\"input\"]:focus-visible,[data-slot=\"switch\"]:focus-visible{outline:1px solid var(--pk-accent);outline-offset:2px}\n[data-slot=\"menu-popup\"] [role=\"option\"],[data-slot=\"menu-popup\"] [role=\"menuitem\"],[data-slot=\"popover-popup\"] [role=\"option\"]{border-radius:2px!important}\n::-webkit-scrollbar{width:10px;height:10px}\n::-webkit-scrollbar-track{background:transparent}\n::-webkit-scrollbar-thumb{background:var(--pk-rule-strong);border:3px solid transparent;background-clip:content-box}\n::-webkit-scrollbar-thumb:hover{background:var(--pk-accent);background-clip:content-box}"
++}
+\ No newline at end of file
