@@ -126,14 +126,15 @@ index 00000000..07a62c65
 +}
 diff --git a/apps/web/src/claveThroughput.test.ts b/apps/web/src/claveThroughput.test.ts
 new file mode 100644
-index 00000000..21b17c72
+index 00000000..ebd3f56a
 --- /dev/null
 +++ b/apps/web/src/claveThroughput.test.ts
-@@ -0,0 +1,141 @@
+@@ -0,0 +1,150 @@
 +import { describe, expect, it } from "vite-plus/test";
 +import {
 +  appendThroughputSample,
 +  averageThroughput,
++  estimateOutputTokensFromText,
 +  formatThroughput,
 +  pruneThroughputSamples,
 +  throughputSparklinePath,
@@ -211,6 +212,14 @@ index 00000000..21b17c72
 +  });
 +});
 +
++describe("estimateOutputTokensFromText", () => {
++  it("reads four characters to the token", () => {
++    expect(estimateOutputTokensFromText("")).toBe(0);
++    expect(estimateOutputTokensFromText("a".repeat(100))).toBe(25);
++    expect(estimateOutputTokensFromText("a".repeat(102))).toBe(26);
++  });
++});
++
 +describe("averageThroughput", () => {
 +  it("reads a finished turn from its tokens and its wall time", () => {
 +    expect(
@@ -273,10 +282,10 @@ index 00000000..21b17c72
 +});
 diff --git a/apps/web/src/claveThroughput.ts b/apps/web/src/claveThroughput.ts
 new file mode 100644
-index 00000000..bd1fde27
+index 00000000..b146de38
 --- /dev/null
 +++ b/apps/web/src/claveThroughput.ts
-@@ -0,0 +1,134 @@
+@@ -0,0 +1,143 @@
 +/**
 + * Clave: tokens per second, measured on this machine.
 + *
@@ -350,6 +359,15 @@ index 00000000..bd1fde27
 +}
 +
 +/**
++ * Tokens the text on screen implies, for providers that report no counts until the
++ * turn ends. Four characters per token is the usual rough ratio for prose; the meter
++ * marks a figure read this way, because it is an estimate and not a provider count.
++ */
++export function estimateOutputTokensFromText(text: string): number {
++  return Math.round(text.length / 4);
++}
++
++/**
 + * Average speed of a turn that already finished, for when no live samples exist:
 + * a reload has no history of counts, but the turn's tokens and wall time are
 + * still there. Wall time includes tool calls, so this reads low on a turn that
@@ -412,10 +430,26 @@ index 00000000..bd1fde27
 +    : String(Math.round(tokensPerSecond));
 +}
 diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
-index e81c8433..cdcfd4c9 100644
+index e81c8433..e1df0a83 100644
 --- a/apps/web/src/components/ChatView.tsx
 +++ b/apps/web/src/components/ChatView.tsx
-@@ -715,6 +715,17 @@ export default function ChatView(props: ChatViewProps) {
+@@ -323,6 +323,7 @@ import {
+   useEnvironments,
+   usePrimaryEnvironment,
+ } from "../state/environments";
++import { estimateOutputTokensFromText } from "../claveThroughput";
+ import {
+   resolveThreadDetailRef,
+   useEnvironmentSupportsServerBrowser,
+@@ -330,6 +331,7 @@ import {
+   useQuietThreadProjection,
+   useThreadUpdatedAt,
+   useThreadLastVisitedAt,
++  useAssistantMessageText,
+   useQuietThreadVisibleTurnItems,
+   useThreadError,
+   useThreadStatus,
+@@ -715,7 +717,29 @@ export default function ChatView(props: ChatViewProps) {
      serverProjection,
      activeProviderThread,
    );
@@ -431,15 +465,29 @@ index e81c8433..cdcfd4c9 100644
 +        .at(-1) ?? null)
 +    : null;
    const serverVisibleTurnItems = useQuietThreadVisibleTurnItems(routeThreadDetailRef);
++  // Clave: a provider that reports no counts until the turn ends still writes text. That
++  // text is a measurement of its own, so the meters fall back to it, and say they did.
++  const streamingAssistantItemId = serverVisibleTurnItems.findLast(
++    (row) => row.item.type === "assistant_message" && row.item.streaming,
++  )?.item.id;
++  const streamingAssistantText = useAssistantMessageText(
++    routeThreadDetailRef,
++    streamingAssistantItemId,
++  );
++  const claveEstimatedOutputTokens =
++    streamingAssistantText === null ? null : estimateOutputTokensFromText(streamingAssistantText);
    const serverThreadHistory = useThreadHistory(routeThreadDetailRef);
    const loadOldestTimelineHistory = (signal: AbortSignal) => {
-@@ -4415,6 +4426,18 @@ export default function ChatView(props: ChatViewProps) {
+     if (routeThreadDetailRef === null) return;
+@@ -4415,6 +4439,20 @@ export default function ChatView(props: ChatViewProps) {
                                      : composerBannerItems
                                  }
                                  resumeCompactionTokens={resumeCompactionTokens}
 +                                claveContextUsage={activeContextWindow}
++                                claveEstimatedExtraTokens={claveEstimatedOutputTokens}
 +                                claveThroughput={{
 +                                  outputTokens: activeThreadLiveTokenUsage?.outputTokens ?? null,
++                                  estimatedOutputTokens: claveEstimatedOutputTokens,
 +                                  lastTurnOutputTokens:
 +                                    activeThreadLastTurn?.turnTokenUsage?.outputTokens ??
 +                                    activeThreadLastTurn?.tokenUsage?.outputTokens ??
@@ -506,7 +554,7 @@ index b15da421..e0ef178d 100644
            <ComposerPermissionsSection
              runtimeMode={mode}
 diff --git a/apps/web/src/components/chat/ChatComposer.tsx b/apps/web/src/components/chat/ChatComposer.tsx
-index ea0d626c..ec664ac3 100644
+index ea0d626c..2db1f743 100644
 --- a/apps/web/src/components/chat/ChatComposer.tsx
 +++ b/apps/web/src/components/chat/ChatComposer.tsx
 @@ -4,6 +4,7 @@ import { recordingFile } from "../files/voiceWaveform";
@@ -526,7 +574,7 @@ index ea0d626c..ec664ac3 100644
  import { ComposerFooterPrimaryActions } from "./ComposerFooterControls";
  import { ComposerPendingUserInputPanel } from "./ComposerPendingUserInputPanel";
  import { resolveComposerMenuActiveItemId } from "./composerMenuHighlight";
-@@ -494,6 +497,15 @@ export interface ChatComposerProps {
+@@ -494,6 +497,18 @@ export interface ChatComposerProps {
    /** The Scroll to end button is showing just above the composer, where the level pill floats. */
    scrollToEndShown?: boolean;
    resumeCompactionTokens: number | null;
@@ -535,20 +583,26 @@ index ea0d626c..ec664ac3 100644
 +  /** Clave: output tokens the provider has reported for the running turn, and the last turn. */
 +  claveThroughput?: {
 +    readonly outputTokens: number | null;
++    readonly estimatedOutputTokens: number | null;
 +    readonly lastTurnOutputTokens: number | null;
 +    readonly lastTurnStartedAt: number | null;
 +    readonly lastTurnCompletedAt: number | null;
 +  } | null;
++  /** Clave: tokens the text being written implies, so the context rail fills live. */
++  claveEstimatedExtraTokens?: number | null;
    keepFullHistory: boolean;
    onToggleKeepFullHistory: () => void;
    onUsageLimitsCommand?: (() => void) | undefined;
-@@ -4955,6 +4967,22 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+@@ -4955,6 +4970,29 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                      data-chat-composer-footer-controls="true"
                      className={cn("relative flex min-w-0 flex-1 items-center justify-end gap-0.5")}
                    >
 +                    <ClaveThroughput
 +                      running={phase === "running" || phase === "connecting"}
 +                      outputTokens={props.claveThroughput?.outputTokens ?? null}
++                      estimatedOutputTokens={
++                        props.claveThroughput?.estimatedOutputTokens ?? null
++                      }
 +                      lastTurn={
 +                        props.claveThroughput == null
 +                          ? null
@@ -561,16 +615,20 @@ index ea0d626c..ec664ac3 100644
 +                      threadKey={activeThreadId ?? null}
 +                      className="mr-2"
 +                    />
-+                    <ClaveContextMeter usage={props.claveContextUsage ?? null} className="mr-1" />
++                    <ClaveContextMeter
++                      usage={props.claveContextUsage ?? null}
++                      estimatedExtraTokens={props.claveEstimatedExtraTokens ?? null}
++                      className="mr-1"
++                    />
                      {composerControls}
                    </div>
                    <ComposerFooterPrimaryActions
 diff --git a/apps/web/src/components/chat/ClaveContextMeter.tsx b/apps/web/src/components/chat/ClaveContextMeter.tsx
 new file mode 100644
-index 00000000..b6bf3304
+index 00000000..f9513216
 --- /dev/null
 +++ b/apps/web/src/components/chat/ClaveContextMeter.tsx
-@@ -0,0 +1,89 @@
+@@ -0,0 +1,113 @@
 +import type { ContextWindowSnapshot } from "@t3tools/client-runtime/state/context-window";
 +import { useGT } from "gt-react";
 +import { useFormattingLocale } from "../../i18n/I18nProvider";
@@ -587,9 +645,12 @@ index 00000000..b6bf3304
 + */
 +export function ClaveContextMeter({
 +  usage,
++  estimatedExtraTokens,
 +  className,
 +}: {
 +  readonly usage: ContextWindowSnapshot | null;
++  /** Tokens the text being written implies, so the rail fills while the turn runs. */
++  readonly estimatedExtraTokens?: number | null;
 +  readonly className?: string;
 +}) {
 +  const gt = useGT();
@@ -606,6 +667,13 @@ index 00000000..b6bf3304
 +    maxTokens !== null && threshold !== null && threshold > 0 && threshold < maxTokens
 +      ? (threshold / maxTokens) * 100
 +      : null;
++
++  // The estimate only ever extends the rail, never the printed number: the number stays
++  // the server's own count until it reports one.
++  const estimated =
++    maxTokens !== null && estimatedExtraTokens != null && estimatedExtraTokens > 0
++      ? Math.min(100 - (used ?? 0), (estimatedExtraTokens / maxTokens) * 100)
++      : 0;
 +
 +  const label = used === null ? null : `${Math.round(used)}%`;
 +  const usedTokens = formatContextWindowTokens(usage.usedTokens, locale);
@@ -648,6 +716,20 @@ index 00000000..b6bf3304
 +          )}
 +          style={{ width: `${fill}%` }}
 +        />
++        {estimated > 0 ? (
++          <span
++            data-clave-context-estimate
++            aria-hidden="true"
++            className={cn(
++              "absolute inset-y-0 opacity-40",
++              tone === "error" && "bg-error",
++              tone === "warning" && "bg-warning",
++              tone === "accent" && "bg-[var(--app-theme-accent,var(--primary))]",
++              tone === "muted" && "bg-muted-foreground",
++            )}
++            style={{ left: `${fill}%`, width: `${estimated}%` }}
++          />
++        ) : null}
 +        {tick !== null ? (
 +          <span
 +            className="absolute inset-y-0 w-px bg-foreground/40"
@@ -662,10 +744,10 @@ index 00000000..b6bf3304
 +}
 diff --git a/apps/web/src/components/chat/ClaveThroughput.browser.test.tsx b/apps/web/src/components/chat/ClaveThroughput.browser.test.tsx
 new file mode 100644
-index 00000000..2bab1133
+index 00000000..a74b3b62
 --- /dev/null
 +++ b/apps/web/src/components/chat/ClaveThroughput.browser.test.tsx
-@@ -0,0 +1,78 @@
+@@ -0,0 +1,116 @@
 +import { describe, expect, it, vi } from "vite-plus/test";
 +
 +import { fakeTimers, render } from "../../../test/render";
@@ -732,6 +814,44 @@ index 00000000..2bab1133
 +    expect(meter?.getAttribute("data-source")).toBe("live");
 +  });
 +
++  it("falls back to the text's own count, and marks the figure", async () => {
++    using _timers = fakeTimers();
++    vi.setSystemTime(BASE);
++    const screen = await render(
++      <ClaveThroughput running outputTokens={null} estimatedOutputTokens={0} threadKey="a" />,
++    );
++    vi.setSystemTime(BASE + 1_000);
++    await screen.rerender(
++      <ClaveThroughput running outputTokens={null} estimatedOutputTokens={90} threadKey="a" />,
++    );
++
++    const meter = screen.container.querySelector("[data-clave-throughput]");
++    expect(meter?.textContent).toContain("~90");
++    expect(meter?.getAttribute("data-source")).toBe("live-estimate");
++  });
++
++  it("lets a provider count win over the estimate", async () => {
++    using _timers = fakeTimers();
++    vi.setSystemTime(BASE);
++    const screen = await render(
++      <ClaveThroughput
++        running
++        outputTokens={10}
++        estimatedOutputTokens={400}
++        threadKey="a"
++      />,
++    );
++    vi.setSystemTime(BASE + 1_000);
++    await screen.rerender(
++      <ClaveThroughput running outputTokens={100} estimatedOutputTokens={400} threadKey="a" />,
++    );
++
++    const meter = screen.container.querySelector("[data-clave-throughput]");
++    expect(meter?.textContent).toContain("100");
++    expect(meter?.textContent).not.toContain("~");
++    expect(meter?.getAttribute("data-source")).toBe("live");
++  });
++
 +  it("forgets the measurement when the thread changes", async () => {
 +    using _timers = fakeTimers();
 +    vi.setSystemTime(BASE);
@@ -746,10 +866,10 @@ index 00000000..2bab1133
 +});
 diff --git a/apps/web/src/components/chat/ClaveThroughput.tsx b/apps/web/src/components/chat/ClaveThroughput.tsx
 new file mode 100644
-index 00000000..06e7bb0b
+index 00000000..321316e0
 --- /dev/null
 +++ b/apps/web/src/components/chat/ClaveThroughput.tsx
-@@ -0,0 +1,143 @@
+@@ -0,0 +1,158 @@
 +import { useGT } from "gt-react";
 +import { useEffect, useState } from "react";
 +import {
@@ -776,12 +896,15 @@ index 00000000..06e7bb0b
 +export function ClaveThroughput({
 +  running,
 +  outputTokens,
++  estimatedOutputTokens,
 +  lastTurn,
 +  threadKey,
 +  className,
 +}: {
 +  readonly running: boolean;
 +  readonly outputTokens: number | null;
++  /** What the text on screen implies, for a provider that reports no counts mid-turn. */
++  readonly estimatedOutputTokens?: number | null;
 +  /** The turn that already finished, so a reload has a figure before the next one runs. */
 +  readonly lastTurn?: {
 +    readonly outputTokens: number | null;
@@ -806,11 +929,16 @@ index 00000000..06e7bb0b
 +    setSamples(running ? [{ at: Date.now(), tokens: 0 }] : []);
 +  }, [running]);
 +
++  // A provider count is exact, so it wins; the estimate keeps the meter alive when
++  // there is nothing else to read.
++  const tokens = outputTokens ?? estimatedOutputTokens ?? null;
++  const estimated = outputTokens === null && estimatedOutputTokens != null;
++
 +  useEffect(() => {
-+    if (!running || outputTokens === null) return;
-+    const sample = { at: Date.now(), tokens: outputTokens };
++    if (!running || tokens === null) return;
++    const sample = { at: Date.now(), tokens };
 +    setSamples((current) => appendThroughputSample(current, sample));
-+  }, [running, outputTokens]);
++  }, [running, tokens]);
 +
 +  // The window has to slide even when the provider reports nothing for a while.
 +  useEffect(() => {
@@ -833,24 +961,31 @@ index 00000000..06e7bb0b
 +  const measured = rate ?? average;
 +  if (measured === null) return null;
 +
-+  const value = formatThroughput(measured);
-+  if (value === "") return null;
++  const shown = formatThroughput(measured);
++  if (shown === "") return null;
 +
 +  const live = rate !== null;
 +  const trace = live ? throughputSparklinePath(samples, 32, 8) : "";
-+  const tokens = outputTokens === null ? null : Math.round(outputTokens);
-+  const rateDetail = live
-+    ? gt`${{ rate: value }} tokens per second`
-+    : gt`${{ rate: value }} tokens per second, averaged over the last turn`;
++  const value = estimated ? `~${shown}` : shown;
++  const counted = tokens === null ? null : Math.round(tokens);
++  const rateDetail = estimated
++    ? gt`About ${{ rate: shown }} tokens per second, estimated from the text being written`
++    : live
++      ? gt`${{ rate: value }} tokens per second`
++      : gt`${{ rate: value }} tokens per second, averaged over the last turn`;
 +  const tokensDetail =
-+    tokens === null ? null : gt`${{ tokens: tokens.toLocaleString() }} output tokens so far`;
++    counted === null
++      ? null
++      : estimated
++        ? gt`About ${{ tokens: counted.toLocaleString() }} output tokens so far`
++        : gt`${{ tokens: counted.toLocaleString() }} output tokens so far`;
 +  const detail = [rateDetail, tokensDetail].filter(Boolean).join(", ");
 +
 +  return (
 +    <span
 +      data-clave-throughput
 +      data-running={running ? "true" : "false"}
-+      data-source={live ? "live" : "turn"}
++      data-source={live ? (estimated ? "live-estimate" : "live") : estimated ? "turn-estimate" : "turn"}
 +      className={cn(
 +        "inline-flex select-none items-center gap-1.5 px-1 text-[11px] leading-none text-muted-foreground",
 +        className,
