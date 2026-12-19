@@ -86,10 +86,11 @@ on your follow-up setting), and when nothing runs it sends in place. The
 macOS and available to rebind anywhere.
 
 **Speed, in view.** `tok/s 42` sits beside the context meter and shares its
-rail: the same 32×3 hairline, with a trace of the speed of each gap between
-reports riding on it while counts arrive. It is the slope of the output-token
-count the provider reports, sampled on this machine, so a provider that streams
-counts gets a live figure. A provider that only reports a total at the end still
+rail: the same 32×3 hairline, with a filled curve riding on it while counts
+arrive. The meter reads the token count on a 200 ms clock rather than on every
+report, which is what gives the curve its rises and dips: text arrives in bursts,
+and a pause reads as a dip. It is the slope of the count, measured on this
+machine, and a provider that streams counts gets a live figure. A provider that only reports a total at the end still
 writes text, and that text is a measurement of its own: the meter falls back to
 it at four characters to the token, marks the figure with a tilde, and says on
 hover that it is an estimate. Where there is neither, it reads the last finished

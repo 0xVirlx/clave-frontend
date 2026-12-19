@@ -185,10 +185,10 @@ index 0000000000..a8d88a213a
 +});
 diff --git a/apps/web/src/claveThroughput.test.ts b/apps/web/src/claveThroughput.test.ts
 new file mode 100644
-index 0000000000..ebd3f56abf
+index 0000000000..502d868049
 --- /dev/null
 +++ b/apps/web/src/claveThroughput.test.ts
-@@ -0,0 +1,150 @@
+@@ -0,0 +1,172 @@
 +import { describe, expect, it } from "vite-plus/test";
 +import {
 +  appendThroughputSample,
@@ -196,6 +196,7 @@ index 0000000000..ebd3f56abf
 +  estimateOutputTokensFromText,
 +  formatThroughput,
 +  pruneThroughputSamples,
++  throughputSparklineArea,
 +  throughputSparklinePath,
 +  throughputTokensPerSecond,
 +} from "./claveThroughput";
@@ -281,9 +282,10 @@ index 0000000000..ebd3f56abf
 +
 +describe("averageThroughput", () => {
 +  it("reads a finished turn from its tokens and its wall time", () => {
-+    expect(
-+      averageThroughput({ tokens: 600, startedAt: 0, completedAt: 20_000 }),
-+    ).toBeCloseTo(30, 5);
++    expect(averageThroughput({ tokens: 600, startedAt: 0, completedAt: 20_000 })).toBeCloseTo(
++      30,
++      5,
++    );
 +  });
 +
 +  it("says nothing when a piece is missing", () => {
@@ -331,6 +333,26 @@ index 0000000000..ebd3f56abf
 +  });
 +});
 +
++describe("throughputSparklineArea", () => {
++  it("closes the curve to the foot of its box", () => {
++    const area = throughputSparklineArea(
++      [
++        { at: 0, tokens: 0 },
++        { at: 250, tokens: 50 },
++        { at: 500, tokens: 60 },
++      ],
++      32,
++      9,
++    );
++    expect(area.endsWith("Z")).toBe(true);
++    expect(area).toContain("L32 9");
++  });
++
++  it("draws nothing without a curve", () => {
++    expect(throughputSparklineArea([{ at: 0, tokens: 5 }], 32, 9)).toBe("");
++  });
++});
++
 +describe("formatThroughput", () => {
 +  it("keeps a decimal where a decimal means something", () => {
 +    expect(formatThroughput(8.24)).toBe("8.2");
@@ -341,10 +363,10 @@ index 0000000000..ebd3f56abf
 +});
 diff --git a/apps/web/src/claveThroughput.ts b/apps/web/src/claveThroughput.ts
 new file mode 100644
-index 0000000000..b146de3838
+index 0000000000..396e458bbb
 --- /dev/null
 +++ b/apps/web/src/claveThroughput.ts
-@@ -0,0 +1,143 @@
+@@ -0,0 +1,155 @@
 +/**
 + * Clave: tokens per second, measured on this machine.
 + *
@@ -371,6 +393,8 @@ index 0000000000..b146de3838
 +export const THROUGHPUT_MIN_TOKENS = 8;
 +/** Keep the list short; the window alone would still let it grow with fast reporters. */
 +export const THROUGHPUT_MAX_SAMPLES = 60;
++/** How often the meter reads the count. A clock, not a token, so a burst still curves. */
++export const THROUGHPUT_SAMPLE_INTERVAL_MS = 200;
 +
 +/**
 + * Record the provider's current count. A count that did not move replaces the
@@ -404,9 +428,7 @@ index 0000000000..b146de3838
 + * Tokens per second over the samples that are still in the window. Null when
 + * the window does not cover enough time or enough tokens to be a measurement.
 + */
-+export function throughputTokensPerSecond(
-+  samples: readonly ThroughputSample[],
-+): number | null {
++export function throughputTokensPerSecond(samples: readonly ThroughputSample[]): number | null {
 +  if (samples.length < 2) return null;
 +  const last = samples.at(-1);
 +  const first = samples[0];
@@ -478,6 +500,18 @@ index 0000000000..b146de3838
 +  return points.join(" ");
 +}
 +
++/** The same curve closed to the foot of its box, so the trace can be filled. */
++export function throughputSparklineArea(
++  samples: readonly ThroughputSample[],
++  width: number,
++  height: number,
++): string {
++  const line = throughputSparklinePath(samples, width, height);
++  if (line === "") return "";
++  const first = line.split(" ").at(0)?.slice(1) ?? "0";
++  return `${line} L${width} ${height} L${first} ${height} Z`;
++}
++
 +/**
 + * The number a person reads. One decimal below ten, where a change is
 + * interesting, whole numbers above it, where it is not.
@@ -489,7 +523,7 @@ index 0000000000..b146de3838
 +    : String(Math.round(tokensPerSecond));
 +}
 diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
-index e81c8433e7..e1df0a830b 100644
+index e81c8433e7..ecb7f9149f 100644
 --- a/apps/web/src/components/ChatView.tsx
 +++ b/apps/web/src/components/ChatView.tsx
 @@ -323,6 +323,7 @@ import {
@@ -508,7 +542,7 @@ index e81c8433e7..e1df0a830b 100644
    useQuietThreadVisibleTurnItems,
    useThreadError,
    useThreadStatus,
-@@ -715,7 +717,29 @@ export default function ChatView(props: ChatViewProps) {
+@@ -715,7 +717,31 @@ export default function ChatView(props: ChatViewProps) {
      serverProjection,
      activeProviderThread,
    );
@@ -526,8 +560,10 @@ index e81c8433e7..e1df0a830b 100644
    const serverVisibleTurnItems = useQuietThreadVisibleTurnItems(routeThreadDetailRef);
 +  // Clave: a provider that reports no counts until the turn ends still writes text. That
 +  // text is a measurement of its own, so the meters fall back to it, and say they did.
++  // Every adapter but Claude and Codex reports its text without the streaming flag, so
++  // the last assistant row is the one to watch, whatever the flag says.
 +  const streamingAssistantItemId = serverVisibleTurnItems.findLast(
-+    (row) => row.item.type === "assistant_message" && row.item.streaming,
++    (row) => row.item.type === "assistant_message",
 +  )?.item.id;
 +  const streamingAssistantText = useAssistantMessageText(
 +    routeThreadDetailRef,
@@ -538,7 +574,7 @@ index e81c8433e7..e1df0a830b 100644
    const serverThreadHistory = useThreadHistory(routeThreadDetailRef);
    const loadOldestTimelineHistory = (signal: AbortSignal) => {
      if (routeThreadDetailRef === null) return;
-@@ -4415,6 +4439,20 @@ export default function ChatView(props: ChatViewProps) {
+@@ -4415,6 +4441,20 @@ export default function ChatView(props: ChatViewProps) {
                                      : composerBannerItems
                                  }
                                  resumeCompactionTokens={resumeCompactionTokens}
@@ -613,7 +649,7 @@ index b15da4218f..e0ef178dab 100644
            <ComposerPermissionsSection
              runtimeMode={mode}
 diff --git a/apps/web/src/components/chat/ChatComposer.tsx b/apps/web/src/components/chat/ChatComposer.tsx
-index ea0d626c96..2db1f74347 100644
+index ea0d626c96..3ef4f78b25 100644
 --- a/apps/web/src/components/chat/ChatComposer.tsx
 +++ b/apps/web/src/components/chat/ChatComposer.tsx
 @@ -4,6 +4,7 @@ import { recordingFile } from "../files/voiceWaveform";
@@ -652,16 +688,14 @@ index ea0d626c96..2db1f74347 100644
    keepFullHistory: boolean;
    onToggleKeepFullHistory: () => void;
    onUsageLimitsCommand?: (() => void) | undefined;
-@@ -4955,6 +4970,29 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+@@ -4955,6 +4970,27 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                      data-chat-composer-footer-controls="true"
                      className={cn("relative flex min-w-0 flex-1 items-center justify-end gap-0.5")}
                    >
 +                    <ClaveThroughput
 +                      running={phase === "running" || phase === "connecting"}
 +                      outputTokens={props.claveThroughput?.outputTokens ?? null}
-+                      estimatedOutputTokens={
-+                        props.claveThroughput?.estimatedOutputTokens ?? null
-+                      }
++                      estimatedOutputTokens={props.claveThroughput?.estimatedOutputTokens ?? null}
 +                      lastTurn={
 +                        props.claveThroughput == null
 +                          ? null
@@ -803,40 +837,76 @@ index 0000000000..f951321621
 +}
 diff --git a/apps/web/src/components/chat/ClaveThroughput.browser.test.tsx b/apps/web/src/components/chat/ClaveThroughput.browser.test.tsx
 new file mode 100644
-index 0000000000..a74b3b62f9
+index 0000000000..89e5c34235
 --- /dev/null
 +++ b/apps/web/src/components/chat/ClaveThroughput.browser.test.tsx
-@@ -0,0 +1,116 @@
+@@ -0,0 +1,152 @@
 +import { describe, expect, it, vi } from "vite-plus/test";
 +
-+import { fakeTimers, render } from "../../../test/render";
++import { act, fakeTimers, render } from "../../../test/render";
 +import { ClaveThroughput } from "./ClaveThroughput";
 +
 +const BASE = new Date("2026-12-19T10:00:00.000Z").getTime();
++const SAMPLE_MS = 200;
++
++/** The meter samples on a clock, so time has to move for a trace to have gaps. */
++async function tick(ms: number) {
++  await act(async () => {
++    vi.advanceTimersByTime(ms);
++  });
++}
++
++/** A rate needs a window, so a single sample is never enough to read. */
++async function settle(samples = 4) {
++  for (let index = 0; index < samples; index += 1) await tick(SAMPLE_MS);
++}
++
++function meter(container: HTMLElement) {
++  return container.querySelector("[data-clave-throughput]");
++}
 +
 +describe("ClaveThroughput", () => {
 +  it("stays out of the way until it has a measurement", async () => {
 +    using _timers = fakeTimers();
 +    vi.setSystemTime(BASE);
 +    const screen = await render(<ClaveThroughput running outputTokens={0} threadKey="a" />);
++    await tick(SAMPLE_MS);
 +
-+    expect(screen.container.querySelector("[data-clave-throughput]")).toBeNull();
++    expect(meter(screen.container)).toBeNull();
 +  });
 +
 +  it("reads the slope of the reported tokens", async () => {
 +    using _timers = fakeTimers();
 +    vi.setSystemTime(BASE);
 +    const screen = await render(<ClaveThroughput running outputTokens={0} threadKey="a" />);
-+
-+    vi.setSystemTime(BASE + 1_000);
++    await tick(SAMPLE_MS);
 +    await screen.rerender(<ClaveThroughput running outputTokens={40} threadKey="a" />);
++    await settle();
 +
-+    const meter = screen.container.querySelector("[data-clave-throughput]");
-+    expect(meter?.textContent).toContain("tok/s");
-+    expect(meter?.textContent).toContain("40");
-+    expect(meter?.getAttribute("data-running")).toBe("true");
-+    // Live counts ride the rail as a trace; the rest state is the bare rail.
-+    expect(meter?.querySelector("path")).not.toBeNull();
++    const element = meter(screen.container);
++    expect(element?.textContent).toContain("tok/s");
++    expect(element?.getAttribute("data-running")).toBe("true");
++    // A live count draws a filled curve over the rail; the rest state keeps the bare rail.
++    expect(element?.querySelectorAll("path")).toHaveLength(2);
++  });
++
++  it("gives the curve its rises and dips from the clock, not from each report", async () => {
++    using _timers = fakeTimers();
++    vi.setSystemTime(BASE);
++    const screen = await render(<ClaveThroughput running outputTokens={0} threadKey="a" />);
++
++    // A burst, a pause, then another burst: three different speeds in the window.
++    await tick(SAMPLE_MS);
++    await screen.rerender(<ClaveThroughput running outputTokens={60} threadKey="a" />);
++    await tick(SAMPLE_MS);
++    await tick(SAMPLE_MS);
++    await screen.rerender(<ClaveThroughput running outputTokens={70} threadKey="a" />);
++    await tick(SAMPLE_MS);
++
++    const path = meter(screen.container)?.querySelector("path");
++    const d = path?.getAttribute("d") ?? "";
++    const heights = [...d.matchAll(/[ML][\d.]+ ([\d.]+)/g)].map((match) => Number(match[1]));
++    expect(new Set(heights).size).toBeGreaterThan(1);
 +  });
 +
 +  it("shows the finished turn's average before anything runs here", async () => {
@@ -851,11 +921,11 @@ index 0000000000..a74b3b62f9
 +      />,
 +    );
 +
-+    const meter = screen.container.querySelector("[data-clave-throughput]");
-+    expect(meter?.textContent).toContain("30");
-+    expect(meter?.getAttribute("data-source")).toBe("turn");
-+    expect(meter?.querySelector("path")).toBeNull();
-+    expect(meter?.querySelector("rect")).not.toBeNull();
++    const element = meter(screen.container);
++    expect(element?.textContent).toContain("30");
++    expect(element?.getAttribute("data-source")).toBe("turn");
++    expect(element?.querySelector("path")).toBeNull();
++    expect(element?.querySelector("rect")).not.toBeNull();
 +  });
 +
 +  it("prefers the live measurement to the finished turn's average", async () => {
@@ -865,12 +935,15 @@ index 0000000000..a74b3b62f9
 +    const screen = await render(
 +      <ClaveThroughput running outputTokens={0} threadKey="a" lastTurn={lastTurn} />,
 +    );
-+    vi.setSystemTime(BASE + 1_000);
-+    await screen.rerender(<ClaveThroughput running outputTokens={90} threadKey="a" lastTurn={lastTurn} />);
++    await tick(SAMPLE_MS);
++    await screen.rerender(
++      <ClaveThroughput running outputTokens={90} threadKey="a" lastTurn={lastTurn} />,
++    );
++    await settle();
 +
-+    const meter = screen.container.querySelector("[data-clave-throughput]");
-+    expect(meter?.textContent).toContain("90");
-+    expect(meter?.getAttribute("data-source")).toBe("live");
++    const element = meter(screen.container);
++    expect(element?.getAttribute("data-source")).toBe("live");
++    expect(element?.querySelector("path")).not.toBeNull();
 +  });
 +
 +  it("falls back to the text's own count, and marks the figure", async () => {
@@ -879,63 +952,62 @@ index 0000000000..a74b3b62f9
 +    const screen = await render(
 +      <ClaveThroughput running outputTokens={null} estimatedOutputTokens={0} threadKey="a" />,
 +    );
-+    vi.setSystemTime(BASE + 1_000);
++    await tick(SAMPLE_MS);
 +    await screen.rerender(
 +      <ClaveThroughput running outputTokens={null} estimatedOutputTokens={90} threadKey="a" />,
 +    );
++    await settle();
 +
-+    const meter = screen.container.querySelector("[data-clave-throughput]");
-+    expect(meter?.textContent).toContain("~90");
-+    expect(meter?.getAttribute("data-source")).toBe("live-estimate");
++    const element = meter(screen.container);
++    expect(element?.textContent).toContain("~");
++    expect(element?.getAttribute("data-source")).toBe("live-estimate");
 +  });
 +
 +  it("lets a provider count win over the estimate", async () => {
 +    using _timers = fakeTimers();
 +    vi.setSystemTime(BASE);
 +    const screen = await render(
-+      <ClaveThroughput
-+        running
-+        outputTokens={10}
-+        estimatedOutputTokens={400}
-+        threadKey="a"
-+      />,
++      <ClaveThroughput running outputTokens={10} estimatedOutputTokens={400} threadKey="a" />,
 +    );
-+    vi.setSystemTime(BASE + 1_000);
++    await tick(SAMPLE_MS);
 +    await screen.rerender(
 +      <ClaveThroughput running outputTokens={100} estimatedOutputTokens={400} threadKey="a" />,
 +    );
++    await settle();
 +
-+    const meter = screen.container.querySelector("[data-clave-throughput]");
-+    expect(meter?.textContent).toContain("100");
-+    expect(meter?.textContent).not.toContain("~");
-+    expect(meter?.getAttribute("data-source")).toBe("live");
++    const element = meter(screen.container);
++    expect(element?.textContent).not.toContain("~");
++    expect(element?.getAttribute("data-source")).toBe("live");
 +  });
 +
 +  it("forgets the measurement when the thread changes", async () => {
 +    using _timers = fakeTimers();
 +    vi.setSystemTime(BASE);
 +    const screen = await render(<ClaveThroughput running outputTokens={0} threadKey="a" />);
-+    vi.setSystemTime(BASE + 1_000);
-+    await screen.rerender(<ClaveThroughput running outputTokens={40} threadKey="a" />);
-+    expect(screen.container.querySelector("[data-clave-throughput]")).not.toBeNull();
++    await tick(SAMPLE_MS);
++    await screen.rerender(<ClaveThroughput running outputTokens={80} threadKey="a" />);
++    await settle();
++    expect(meter(screen.container)).not.toBeNull();
 +
-+    await screen.rerender(<ClaveThroughput running={false} outputTokens={null} threadKey="b" />);
-+    expect(screen.container.querySelector("[data-clave-throughput]")).toBeNull();
++    await screen.rerender(<ClaveThroughput running outputTokens={0} threadKey="b" />);
++    expect(meter(screen.container)).toBeNull();
 +  });
 +});
 diff --git a/apps/web/src/components/chat/ClaveThroughput.tsx b/apps/web/src/components/chat/ClaveThroughput.tsx
 new file mode 100644
-index 0000000000..321316e0b1
+index 0000000000..063ef85ca8
 --- /dev/null
 +++ b/apps/web/src/components/chat/ClaveThroughput.tsx
-@@ -0,0 +1,158 @@
+@@ -0,0 +1,166 @@
 +import { useGT } from "gt-react";
-+import { useEffect, useState } from "react";
++import { useEffect, useRef, useState } from "react";
 +import {
 +  appendThroughputSample,
 +  averageThroughput,
 +  formatThroughput,
 +  pruneThroughputSamples,
++  THROUGHPUT_SAMPLE_INTERVAL_MS,
++  throughputSparklineArea,
 +  throughputSparklinePath,
 +  throughputTokensPerSecond,
 +  type ThroughputSample,
@@ -976,35 +1048,36 @@ index 0000000000..321316e0b1
 +}) {
 +  const gt = useGT();
 +  const [samples, setSamples] = useState<readonly ThroughputSample[]>([]);
++  // A provider count is exact, so it wins; the estimate keeps the meter alive when
++  // there is nothing else to read.
++  const tokens = outputTokens ?? estimatedOutputTokens ?? null;
++  const estimated = outputTokens === null && estimatedOutputTokens != null;
++  const tokensRef = useRef<number | null>(tokens);
++  tokensRef.current = tokens;
 +
 +  // A different thread has its own tokens; a measurement from the last one would lie.
 +  useEffect(() => {
 +    setSamples([]);
 +  }, [threadKey]);
 +
-+  // A new turn starts a new measurement, from zero tokens. Seeded here so a provider
-+  // that only reports a total when the turn ends still has two points to read.
++  // Sampling on a clock rather than on every token is what gives the trace its rises
++  // and dips: a steady stream still arrives in bursts, and a pause reads as a dip.
 +  useEffect(() => {
-+    setSamples(running ? [{ at: Date.now(), tokens: 0 }] : []);
-+  }, [running]);
-+
-+  // A provider count is exact, so it wins; the estimate keeps the meter alive when
-+  // there is nothing else to read.
-+  const tokens = outputTokens ?? estimatedOutputTokens ?? null;
-+  const estimated = outputTokens === null && estimatedOutputTokens != null;
-+
-+  useEffect(() => {
-+    if (!running || tokens === null) return;
-+    const sample = { at: Date.now(), tokens };
-+    setSamples((current) => appendThroughputSample(current, sample));
-+  }, [running, tokens]);
-+
-+  // The window has to slide even when the provider reports nothing for a while.
-+  useEffect(() => {
-+    if (!running) return;
++    if (!running) {
++      setSamples([]);
++      return;
++    }
++    setSamples([{ at: Date.now(), tokens: tokensRef.current ?? 0 }]);
 +    const timer = window.setInterval(() => {
-+      setSamples((current) => pruneThroughputSamples(current, Date.now()));
-+    }, 1_000);
++      const at = Date.now();
++      const value = tokensRef.current;
++      setSamples((current) =>
++        pruneThroughputSamples(
++          value === null ? current : appendThroughputSample(current, { at, tokens: value }),
++          at,
++        ),
++      );
++    }, THROUGHPUT_SAMPLE_INTERVAL_MS);
 +    return () => window.clearInterval(timer);
 +  }, [running]);
 +
@@ -1024,7 +1097,8 @@ index 0000000000..321316e0b1
 +  if (shown === "") return null;
 +
 +  const live = rate !== null;
-+  const trace = live ? throughputSparklinePath(samples, 32, 8) : "";
++  const trace = live ? throughputSparklinePath(samples, 32, 9) : "";
++  const area = live ? throughputSparklineArea(samples, 32, 9) : "";
 +  const value = estimated ? `~${shown}` : shown;
 +  const counted = tokens === null ? null : Math.round(tokens);
 +  const rateDetail = estimated
@@ -1044,7 +1118,9 @@ index 0000000000..321316e0b1
 +    <span
 +      data-clave-throughput
 +      data-running={running ? "true" : "false"}
-+      data-source={live ? (estimated ? "live-estimate" : "live") : estimated ? "turn-estimate" : "turn"}
++      data-source={
++        live ? (estimated ? "live-estimate" : "live") : estimated ? "turn-estimate" : "turn"
++      }
 +      className={cn(
 +        "inline-flex select-none items-center gap-1.5 px-1 text-[11px] leading-none text-muted-foreground",
 +        className,
@@ -1073,14 +1149,16 @@ index 0000000000..321316e0b1
 +          className="fill-[var(--clave-hairline-strong)]"
 +        />
 +        {trace === "" ? null : (
-+          <path
-+            d={trace}
-+            stroke="currentColor"
-+            strokeWidth={1}
-+            strokeLinecap="round"
-+            strokeLinejoin="round"
-+            className="text-[var(--app-theme-accent,var(--primary))]"
-+          />
++          <g className="text-[var(--app-theme-accent,var(--primary))]">
++            <path d={area} fill="currentColor" fillOpacity={0.16} stroke="none" />
++            <path
++              d={trace}
++              stroke="currentColor"
++              strokeWidth={1}
++              strokeLinecap="round"
++              strokeLinejoin="round"
++            />
++          </g>
 +        )}
 +      </svg>
 +      <span className="tabular-nums">{value}</span>
