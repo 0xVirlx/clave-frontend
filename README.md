@@ -85,17 +85,21 @@ on your follow-up setting), and when nothing runs it sends in place. The
 `composer.sendAndNextThread` command is still there, bound to the same keys on
 macOS and available to rebind anywhere.
 
-**Speed, in view.** `tok/s 42` sits beside the context meter and shares its rail: the same 32×3
-hairline, with a trace of the speed of each gap between reports riding on it
-while counts arrive, and the bare rail when the figure is an average. It is the
-slope of the output-token
-count the provider reports, sampled on this machine. Providers
-that stream counts get a live figure; providers that only report a total at the
-end get that turn's average, because a new turn seeds its own zero. When there
-are no live samples, as after a reload, it reads the last finished turn from its
-token count and its wall time, which is an average and says so on hover. Nothing
-is invented: with no measurement to stand on the meter stays away, and it
-forgets the last number when you change threads.
+**Speed, in view.** `tok/s 42` sits beside the context meter and shares its
+rail: the same 32×3 hairline, with a trace of the speed of each gap between
+reports riding on it while counts arrive. It is the slope of the output-token
+count the provider reports, sampled on this machine, so a provider that streams
+counts gets a live figure. A provider that only reports a total at the end still
+writes text, and that text is a measurement of its own: the meter falls back to
+it at four characters to the token, marks the figure with a tilde, and says on
+hover that it is an estimate. Where there is neither, it reads the last finished
+turn from its token count and its wall time, which is an average and says so.
+Nothing is invented: with no measurement to stand on the meter stays away, and
+it forgets the last number when you change threads.
+
+The estimate reaches the context rail too, as a translucent stretch past the
+solid fill, so the window visibly fills while a turn runs. The printed
+percentage stays the server's own count; only the rail looks ahead.
 
 **Structure.** Radii drop to 2px on buttons, inputs, menus, popovers, bubbles and
 code blocks. Overlays separate with a 1px hairline instead of a shadow. Threads,
