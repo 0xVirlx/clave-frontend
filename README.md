@@ -85,8 +85,10 @@ on your follow-up setting), and when nothing runs it sends in place. The
 `composer.sendAndNextThread` command is still there, bound to the same keys on
 macOS and available to rebind anywhere.
 
-**Speed, in view.** `tok/s 42` sits beside the context meter: the slope of
-the output-token count the provider reports, sampled on this machine. Providers
+**Speed, in view.** `tok/s ⣿ 42` sits beside the context meter: a 24×8 trace of
+the speed of each gap between reports, the number, and a dotted rule in place of
+the trace when the figure is an average. It is the slope of the output-token
+count the provider reports, sampled on this machine. Providers
 that stream counts get a live figure; providers that only report a total at the
 end get that turn's average, because a new turn seeds its own zero. When there
 are no live samples, as after a reload, it reads the last finished turn from its
@@ -112,7 +114,7 @@ two-line row. The right panel keeps `Local checkout`, branch, `Commit`,
 
 ```
 install.sh                     copy the bundle into ~/.local/share/clave-frontend
-theme.json                     Pitch: OLED dark theme, 60 roles, CSS layer
+theme.json                     Pitch: OLED dark theme, 60 roles, violet accent, CSS layer
 patches/clave-changes.patch    our diff on top of the picker redesign
 SOURCE.md                      how this build was produced, step by step
 NOTICE.md                      attribution and trademark note

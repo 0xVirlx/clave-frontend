@@ -126,16 +126,17 @@ index 00000000..07a62c65
 +}
 diff --git a/apps/web/src/claveThroughput.test.ts b/apps/web/src/claveThroughput.test.ts
 new file mode 100644
-index 00000000..578558b7
+index 00000000..21b17c72
 --- /dev/null
 +++ b/apps/web/src/claveThroughput.test.ts
-@@ -0,0 +1,102 @@
+@@ -0,0 +1,141 @@
 +import { describe, expect, it } from "vite-plus/test";
 +import {
 +  appendThroughputSample,
 +  averageThroughput,
 +  formatThroughput,
 +  pruneThroughputSamples,
++  throughputSparklinePath,
 +  throughputTokensPerSecond,
 +} from "./claveThroughput";
 +
@@ -224,6 +225,44 @@ index 00000000..578558b7
 +  });
 +});
 +
++describe("throughputSparklinePath", () => {
++  it("draws one segment per gap between reports", () => {
++    const path = throughputSparklinePath(
++      [
++        { at: 0, tokens: 0 },
++        { at: 500, tokens: 25 },
++        { at: 1_000, tokens: 75 },
++      ],
++      24,
++      8,
++    );
++    expect(path.startsWith("M")).toBe(true);
++    expect(path.match(/L/g)).toHaveLength(1);
++  });
++
++  it("draws nothing when there is no gap to read", () => {
++    expect(throughputSparklinePath([], 24, 8)).toBe("");
++    expect(throughputSparklinePath([{ at: 0, tokens: 10 }], 24, 8)).toBe("");
++  });
++
++  it("keeps the trace inside the box", () => {
++    const path = throughputSparklinePath(
++      [
++        { at: 0, tokens: 0 },
++        { at: 1_000, tokens: 400 },
++      ],
++      24,
++      8,
++    );
++    for (const [, , x, y] of path.matchAll(/([ML])([\d.]+) ([\d.]+)/g)) {
++      expect(Number(x)).toBeGreaterThanOrEqual(0);
++      expect(Number(x)).toBeLessThanOrEqual(24);
++      expect(Number(y)).toBeGreaterThanOrEqual(0);
++      expect(Number(y)).toBeLessThanOrEqual(8);
++    }
++  });
++});
++
 +describe("formatThroughput", () => {
 +  it("keeps a decimal where a decimal means something", () => {
 +    expect(formatThroughput(8.24)).toBe("8.2");
@@ -234,10 +273,10 @@ index 00000000..578558b7
 +});
 diff --git a/apps/web/src/claveThroughput.ts b/apps/web/src/claveThroughput.ts
 new file mode 100644
-index 00000000..6d3da9f7
+index 00000000..bd1fde27
 --- /dev/null
 +++ b/apps/web/src/claveThroughput.ts
-@@ -0,0 +1,101 @@
+@@ -0,0 +1,134 @@
 +/**
 + * Clave: tokens per second, measured on this machine.
 + *
@@ -327,6 +366,39 @@ index 00000000..6d3da9f7
 +  const spanMs = completedAt - startedAt;
 +  if (spanMs < THROUGHPUT_MIN_SPAN_MS) return null;
 +  return (tokens / spanMs) * 1_000;
++}
++
++/**
++ * The trace the meter draws beside the number: the speed of each gap between
++ * reports, not the running total, so a writer that stalls and resumes shows it.
++ * Empty when there is nothing to draw, which is the signal to draw the flat rule
++ * instead of a curve.
++ */
++export function throughputSparklinePath(
++  samples: readonly ThroughputSample[],
++  width: number,
++  height: number,
++): string {
++  if (samples.length < 2) return "";
++  const rates: number[] = [];
++  for (let index = 1; index < samples.length; index += 1) {
++    const previous = samples[index - 1];
++    const current = samples[index];
++    if (previous === undefined || current === undefined) continue;
++    const spanMs = current.at - previous.at;
++    // Reports closer together than this say more about the reporter than the model.
++    if (spanMs < 50) continue;
++    rates.push(Math.max(0, ((current.tokens - previous.tokens) / spanMs) * 1_000));
++  }
++  if (rates.length === 0) return "";
++  const peak = Math.max(...rates, 1);
++  const step = rates.length === 1 ? width : width / (rates.length - 1);
++  const points = rates.map((rate, index) => {
++    const x = Math.round(index * step * 10) / 10;
++    const y = Math.round((height - (rate / peak) * (height - 1)) * 10) / 10;
++    return `${index === 0 ? "M" : "L"}${x} ${y}`;
++  });
++  return points.join(" ");
 +}
 +
 +/**
@@ -590,10 +662,10 @@ index 00000000..b6bf3304
 +}
 diff --git a/apps/web/src/components/chat/ClaveThroughput.browser.test.tsx b/apps/web/src/components/chat/ClaveThroughput.browser.test.tsx
 new file mode 100644
-index 00000000..22de4cea
+index 00000000..a1666101
 --- /dev/null
 +++ b/apps/web/src/components/chat/ClaveThroughput.browser.test.tsx
-@@ -0,0 +1,74 @@
+@@ -0,0 +1,78 @@
 +import { describe, expect, it, vi } from "vite-plus/test";
 +
 +import { fakeTimers, render } from "../../../test/render";
@@ -622,6 +694,8 @@ index 00000000..22de4cea
 +    expect(meter?.textContent).toContain("tok/s");
 +    expect(meter?.textContent).toContain("40");
 +    expect(meter?.getAttribute("data-running")).toBe("true");
++    // Live counts draw a trace; the average state draws a dotted rule in its place.
++    expect(meter?.querySelector("path")).not.toBeNull();
 +  });
 +
 +  it("shows the finished turn's average before anything runs here", async () => {
@@ -639,6 +713,8 @@ index 00000000..22de4cea
 +    const meter = screen.container.querySelector("[data-clave-throughput]");
 +    expect(meter?.textContent).toContain("30");
 +    expect(meter?.getAttribute("data-source")).toBe("turn");
++    expect(meter?.querySelector("path")).toBeNull();
++    expect(meter?.querySelector("line")).not.toBeNull();
 +  });
 +
 +  it("prefers the live measurement to the finished turn's average", async () => {
@@ -670,17 +746,18 @@ index 00000000..22de4cea
 +});
 diff --git a/apps/web/src/components/chat/ClaveThroughput.tsx b/apps/web/src/components/chat/ClaveThroughput.tsx
 new file mode 100644
-index 00000000..bdc0ac67
+index 00000000..1ba798de
 --- /dev/null
 +++ b/apps/web/src/components/chat/ClaveThroughput.tsx
-@@ -0,0 +1,119 @@
+@@ -0,0 +1,146 @@
 +import { useGT } from "gt-react";
-+import { useEffect, useRef, useState } from "react";
++import { useEffect, useState } from "react";
 +import {
 +  appendThroughputSample,
 +  averageThroughput,
 +  formatThroughput,
 +  pruneThroughputSamples,
++  throughputSparklinePath,
 +  throughputTokensPerSecond,
 +  type ThroughputSample,
 +} from "../../claveThroughput";
@@ -689,10 +766,12 @@ index 00000000..bdc0ac67
 +/**
 + * Clave: how fast the model is writing, in the composer footer.
 + *
-+ * It reads the slope of the output-token count the provider reports, so it
-+ * works whether the provider streams counts or hands over a total at the end.
-+ * While nothing runs it keeps the last measurement instead of an empty space,
-+ * and it shows nothing at all when it has no measurement to stand on.
++ * It reads the slope of the output-token count the provider reports, so it works
++ * whether the provider streams counts or hands over a total at the end, and the
++ * trace beside the number is the speed of each gap between reports. With no
++ * samples, as after a reload, it reads the last finished turn from its tokens and
++ * its wall time and draws a dotted rule instead of a curve, so the footer keeps
++ * the same width either way. No measurement, no meter.
 + */
 +export function ClaveThroughput({
 +  running,
@@ -714,43 +793,35 @@ index 00000000..bdc0ac67
 +  readonly className?: string;
 +}) {
 +  const gt = useGT();
-+  const samplesRef = useRef<ThroughputSample[]>([]);
-+  const [rate, setRate] = useState<number | null>(null);
++  const [samples, setSamples] = useState<readonly ThroughputSample[]>([]);
 +
 +  // A different thread has its own tokens; a measurement from the last one would lie.
 +  useEffect(() => {
-+    samplesRef.current = [];
-+    setRate(null);
++    setSamples([]);
 +  }, [threadKey]);
 +
-+  // A new turn starts a new measurement, and it starts from zero tokens. Seeded here so a
-+  // provider that only reports a total when the turn ends still has two points to read.
++  // A new turn starts a new measurement, from zero tokens. Seeded here so a provider
++  // that only reports a total when the turn ends still has two points to read.
 +  useEffect(() => {
-+    if (!running) return;
-+    samplesRef.current = [{ at: Date.now(), tokens: 0 }];
-+    setRate(null);
++    setSamples(running ? [{ at: Date.now(), tokens: 0 }] : []);
 +  }, [running]);
 +
 +  useEffect(() => {
 +    if (!running || outputTokens === null) return;
-+    const now = Date.now();
-+    samplesRef.current = appendThroughputSample(samplesRef.current, {
-+      at: now,
-+      tokens: outputTokens,
-+    });
-+    const next = throughputTokensPerSecond(samplesRef.current);
-+    if (next !== null) setRate(next);
++    const sample = { at: Date.now(), tokens: outputTokens };
++    setSamples((current) => appendThroughputSample(current, sample));
 +  }, [running, outputTokens]);
 +
 +  // The window has to slide even when the provider reports nothing for a while.
 +  useEffect(() => {
 +    if (!running) return;
 +    const timer = window.setInterval(() => {
-+      samplesRef.current = pruneThroughputSamples(samplesRef.current, Date.now());
++      setSamples((current) => pruneThroughputSamples(current, Date.now()));
 +    }, 1_000);
 +    return () => window.clearInterval(timer);
 +  }, [running]);
 +
++  const rate = throughputTokensPerSecond(samples);
 +  const average =
 +    rate === null
 +      ? averageThroughput({
@@ -765,23 +836,24 @@ index 00000000..bdc0ac67
 +  const value = formatThroughput(measured);
 +  if (value === "") return null;
 +
++  const live = rate !== null;
++  const trace = live ? throughputSparklinePath(samples, 24, 8) : "";
 +  const tokens = outputTokens === null ? null : Math.round(outputTokens);
-+  const liveDetail = gt`${{ rate: value }} tokens per second`;
-+  const averageDetail = gt`${{ rate: value }} tokens per second, averaged over the last turn`;
++  const rateDetail = live
++    ? gt`${{ rate: value }} tokens per second`
++    : gt`${{ rate: value }} tokens per second, averaged over the last turn`;
 +  const tokensDetail =
 +    tokens === null ? null : gt`${{ tokens: tokens.toLocaleString() }} output tokens so far`;
-+  const detail = [rate === null ? averageDetail : liveDetail, tokensDetail]
-+    .filter(Boolean)
-+    .join(", ");
++  const detail = [rateDetail, tokensDetail].filter(Boolean).join(", ");
 +
 +  return (
 +    <span
 +      data-clave-throughput
 +      data-running={running ? "true" : "false"}
-+      data-source={rate === null ? "turn" : "live"}
++      data-source={live ? "live" : "turn"}
 +      className={cn(
 +        "inline-flex select-none items-center gap-1.5 px-1 text-[11px] leading-none text-muted-foreground",
-+        !running && "opacity-70",
++        !live && "opacity-70",
 +        className,
 +      )}
 +      title={detail}
@@ -789,6 +861,37 @@ index 00000000..bdc0ac67
 +      role="img"
 +    >
 +      <span className="uppercase tracking-[0.08em]">tok/s</span>
++      <svg
++        width={24}
++        height={8}
++        viewBox="0 0 24 8"
++        fill="none"
++        aria-hidden="true"
++        className="overflow-visible text-[var(--app-theme-accent,var(--primary))]"
++      >
++        {trace === "" ? (
++          // A finished turn has no trace to draw; the rule keeps the footer's width steady.
++          <line
++            x1={0}
++            y1={7.5}
++            x2={24}
++            y2={7.5}
++            stroke="currentColor"
++            strokeWidth={1}
++            strokeOpacity={0.4}
++            strokeDasharray="1 2"
++          />
++        ) : (
++          <path
++            d={trace}
++            stroke="currentColor"
++            strokeWidth={1}
++            strokeLinecap="round"
++            strokeLinejoin="round"
++            strokeOpacity={0.8}
++          />
++        )}
++      </svg>
 +      <span className="tabular-nums">{value}</span>
 +    </span>
 +  );
@@ -4035,7 +4138,7 @@ index c447d6c9..2ff3b1ae 100644
  import { hasCloudPublicConfig, resolveCloudPublicConfig } from "./cloud/publicConfig";
 diff --git a/clave/theme.json b/clave/theme.json
 new file mode 100644
-index 00000000..83d1aecb
+index 00000000..cd870563
 --- /dev/null
 +++ b/clave/theme.json
 @@ -0,0 +1,70 @@
@@ -4043,7 +4146,7 @@ index 00000000..83d1aecb
 +  "name": "Pitch",
 +  "appearance": "dark",
 +  "canvas": "#000000",
-+  "accent": "#FFB03A",
++  "accent": "#A78BFA",
 +  "version": 1,
 +  "colors": {
 +    "chrome": "#000000",
@@ -4057,8 +4160,8 @@ index 00000000..83d1aecb
 +    "textMuted": "#8C8A84",
 +    "border": "rgba(255,255,255,0.07)",
 +    "input": "rgba(255,255,255,0.12)",
-+    "focus": "#FFB03A",
-+    "accent": "#FFB03A",
++    "focus": "#A78BFA",
++    "accent": "#A78BFA",
 +    "accentForeground": "#0A0A0A",
 +    "secondary": "#141414",
 +    "secondaryForeground": "#F5F5F3",
@@ -4079,18 +4182,18 @@ index 00000000..83d1aecb
 +    "update": "#7FB2D8",
 +    "updateForeground": "#0A0A0A",
 +    "updateSurface": "#0C1820",
-+    "accentSurface": "#2A1D08",
-+    "accentSurfaceForeground": "#FFD08A",
++    "accentSurface": "#1B1530",
++    "accentSurfaceForeground": "#D9CCFF",
 +    "messageSurface": "#111111",
 +    "messageForeground": "#F5F5F3",
-+    "messageAction": "#FFB03A",
++    "messageAction": "#A78BFA",
 +    "messageActionForeground": "#0A0A0A",
-+    "messageActionHover": "#FFC163",
++    "messageActionHover": "#B9A2FF",
 +    "codeBackground": "#0C0C0C",
 +    "codeForeground": "#E8E6E0",
-+    "searchMatchBackground": "#3A2A08",
-+    "searchMatchForeground": "#FFE0B0",
-+    "searchMatchActiveBackground": "#FFB03A",
++    "searchMatchBackground": "#2A1F4A",
++    "searchMatchForeground": "#E4DAFF",
++    "searchMatchActiveBackground": "#A78BFA",
 +    "searchMatchActiveForeground": "#0A0A0A",
 +    "sidebar": "#000000",
 +    "sidebarForeground": "#F5F5F3",
@@ -4102,10 +4205,10 @@ index 00000000..83d1aecb
 +    "sidebarBorder": "rgba(255,255,255,0.07)",
 +    "terminalBackground": "#000000",
 +    "terminalForeground": "#EDEBE5",
-+    "terminalCursor": "#FFB03A",
-+    "terminalSelection": "#33260F",
++    "terminalCursor": "#A78BFA",
++    "terminalSelection": "#241B3D",
 +    "terminalScrollbar": "#232323",
 +    "terminalScrollbarHover": "#3A3A3A"
 +  },
-+  "css": ":root{--pk-rule:rgba(255,255,255,0.07);--pk-rule-strong:rgba(255,255,255,0.12);--pk-accent:#FFB03A}\n\nbody,[data-slot=\"sidebar\"]{font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased}\nsvg.lucide{stroke-width:1.5}\n::selection{background:#FFB03A;color:#0A0A0A}\n\n[data-thread-item],[data-slot=\"button\"],[data-slot=\"input\"],[data-slot=\"select-trigger\"],[data-slot=\"dialog-popup\"],[data-slot=\"popover-popup\"],[data-slot=\"menu-popup\"],[data-slot=\"tooltip-popup\"],[data-slot=\"composer-host\"],[data-thread-details-card],[data-user-message-bubble],.chat-markdown-codeblock{border-radius:2px!important}\n[data-slot=\"popover-popup\"],[data-slot=\"menu-popup\"],[data-slot=\"dialog-popup\"],[data-slot=\"tooltip-popup\"],[data-thread-details-card],[data-slot=\"composer-host\"]{box-shadow:none!important;border:1px solid var(--pk-rule-strong)}\n[data-slot=\"composer-host\"]{background:transparent!important}\n[data-slot=\"composer-host\"]:focus-within{border-color:var(--pk-accent)}\n[data-user-message-bubble]{border:1px solid var(--pk-rule-strong);background:transparent!important}\n.chat-markdown-codeblock{border:1px solid var(--pk-rule)}\n[data-slot=\"button\"]:focus-visible,[data-slot=\"input\"]:focus-visible,[data-slot=\"switch\"]:focus-visible{outline:1px solid var(--pk-accent);outline-offset:2px}\n[data-slot=\"menu-popup\"] [role=\"option\"],[data-slot=\"menu-popup\"] [role=\"menuitem\"],[data-slot=\"popover-popup\"] [role=\"option\"]{border-radius:2px!important}\n::-webkit-scrollbar{width:10px;height:10px}\n::-webkit-scrollbar-track{background:transparent}\n::-webkit-scrollbar-thumb{background:var(--pk-rule-strong);border:3px solid transparent;background-clip:content-box}\n::-webkit-scrollbar-thumb:hover{background:var(--pk-accent);background-clip:content-box}"
++  "css": ":root{--pk-rule:rgba(255,255,255,0.07);--pk-rule-strong:rgba(255,255,255,0.12);--pk-accent:#A78BFA}\n\nbody,[data-slot=\"sidebar\"]{font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased}\nsvg.lucide{stroke-width:1.5}\n::selection{background:#A78BFA;color:#0A0A0A}\n\n[data-thread-item],[data-slot=\"button\"],[data-slot=\"input\"],[data-slot=\"select-trigger\"],[data-slot=\"dialog-popup\"],[data-slot=\"popover-popup\"],[data-slot=\"menu-popup\"],[data-slot=\"tooltip-popup\"],[data-slot=\"composer-host\"],[data-thread-details-card],[data-user-message-bubble],.chat-markdown-codeblock{border-radius:2px!important}\n[data-slot=\"popover-popup\"],[data-slot=\"menu-popup\"],[data-slot=\"dialog-popup\"],[data-slot=\"tooltip-popup\"],[data-thread-details-card],[data-slot=\"composer-host\"]{box-shadow:none!important;border:1px solid var(--pk-rule-strong)}\n[data-slot=\"composer-host\"]{background:transparent!important}\n[data-slot=\"composer-host\"]:focus-within{border-color:var(--pk-accent)}\n[data-user-message-bubble]{border:1px solid var(--pk-rule-strong);background:transparent!important}\n.chat-markdown-codeblock{border:1px solid var(--pk-rule)}\n[data-slot=\"button\"]:focus-visible,[data-slot=\"input\"]:focus-visible,[data-slot=\"switch\"]:focus-visible{outline:1px solid var(--pk-accent);outline-offset:2px}\n[data-slot=\"menu-popup\"] [role=\"option\"],[data-slot=\"menu-popup\"] [role=\"menuitem\"],[data-slot=\"popover-popup\"] [role=\"option\"]{border-radius:2px!important}\n::-webkit-scrollbar{width:10px;height:10px}\n::-webkit-scrollbar-track{background:transparent}\n::-webkit-scrollbar-thumb{background:var(--pk-rule-strong);border:3px solid transparent;background-clip:content-box}\n::-webkit-scrollbar-thumb:hover{background:var(--pk-accent);background-clip:content-box}"
 +}
