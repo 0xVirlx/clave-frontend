@@ -126,13 +126,14 @@ index 00000000..07a62c65
 +}
 diff --git a/apps/web/src/claveThroughput.test.ts b/apps/web/src/claveThroughput.test.ts
 new file mode 100644
-index 00000000..4b5054f1
+index 00000000..578558b7
 --- /dev/null
 +++ b/apps/web/src/claveThroughput.test.ts
-@@ -0,0 +1,87 @@
+@@ -0,0 +1,102 @@
 +import { describe, expect, it } from "vite-plus/test";
 +import {
 +  appendThroughputSample,
++  averageThroughput,
 +  formatThroughput,
 +  pruneThroughputSamples,
 +  throughputTokensPerSecond,
@@ -209,6 +210,20 @@ index 00000000..4b5054f1
 +  });
 +});
 +
++describe("averageThroughput", () => {
++  it("reads a finished turn from its tokens and its wall time", () => {
++    expect(
++      averageThroughput({ tokens: 600, startedAt: 0, completedAt: 20_000 }),
++    ).toBeCloseTo(30, 5);
++  });
++
++  it("says nothing when a piece is missing", () => {
++    expect(averageThroughput({ tokens: null, startedAt: 0, completedAt: 20_000 })).toBeNull();
++    expect(averageThroughput({ tokens: 600, startedAt: null, completedAt: 20_000 })).toBeNull();
++    expect(averageThroughput({ tokens: 600, startedAt: 0, completedAt: null })).toBeNull();
++  });
++});
++
 +describe("formatThroughput", () => {
 +  it("keeps a decimal where a decimal means something", () => {
 +    expect(formatThroughput(8.24)).toBe("8.2");
@@ -219,10 +234,10 @@ index 00000000..4b5054f1
 +});
 diff --git a/apps/web/src/claveThroughput.ts b/apps/web/src/claveThroughput.ts
 new file mode 100644
-index 00000000..e28e7d0c
+index 00000000..6d3da9f7
 --- /dev/null
 +++ b/apps/web/src/claveThroughput.ts
-@@ -0,0 +1,82 @@
+@@ -0,0 +1,101 @@
 +/**
 + * Clave: tokens per second, measured on this machine.
 + *
@@ -296,6 +311,25 @@ index 00000000..e28e7d0c
 +}
 +
 +/**
++ * Average speed of a turn that already finished, for when no live samples exist:
++ * a reload has no history of counts, but the turn's tokens and wall time are
++ * still there. Wall time includes tool calls, so this reads low on a turn that
++ * spent its time waiting; the meter says it is an average.
++ */
++export function averageThroughput(input: {
++  readonly tokens: number | null;
++  readonly startedAt: number | null;
++  readonly completedAt: number | null;
++}): number | null {
++  const { tokens, startedAt, completedAt } = input;
++  if (tokens === null || startedAt === null || completedAt === null) return null;
++  if (tokens < THROUGHPUT_MIN_TOKENS) return null;
++  const spanMs = completedAt - startedAt;
++  if (spanMs < THROUGHPUT_MIN_SPAN_MS) return null;
++  return (tokens / spanMs) * 1_000;
++}
++
++/**
 + * The number a person reads. One decimal below ten, where a change is
 + * interesting, whole numbers above it, where it is not.
 + */
@@ -306,15 +340,43 @@ index 00000000..e28e7d0c
 +    : String(Math.round(tokensPerSecond));
 +}
 diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
-index e81c8433..239c9644 100644
+index e81c8433..cdcfd4c9 100644
 --- a/apps/web/src/components/ChatView.tsx
 +++ b/apps/web/src/components/ChatView.tsx
-@@ -4415,6 +4415,8 @@ export default function ChatView(props: ChatViewProps) {
+@@ -715,6 +715,17 @@ export default function ChatView(props: ChatViewProps) {
+     serverProjection,
+     activeProviderThread,
+   );
++  // Clave: the last turn the provider finished, so the throughput meter has a figure to show
++  // after a reload, when there are no live samples yet.
++  const activeThreadLastTurn = serverProjection
++    ? (keptProviderTurns(serverProjection)
++        .filter(
++          (turn) =>
++            activeProviderThread == null || turn.providerThreadId === activeProviderThread.id,
++        )
++        .filter((turn) => turn.startedAt != null && turn.completedAt != null)
++        .at(-1) ?? null)
++    : null;
+   const serverVisibleTurnItems = useQuietThreadVisibleTurnItems(routeThreadDetailRef);
+   const serverThreadHistory = useThreadHistory(routeThreadDetailRef);
+   const loadOldestTimelineHistory = (signal: AbortSignal) => {
+@@ -4415,6 +4426,18 @@ export default function ChatView(props: ChatViewProps) {
                                      : composerBannerItems
                                  }
                                  resumeCompactionTokens={resumeCompactionTokens}
 +                                claveContextUsage={activeContextWindow}
-+                                claveOutputTokens={activeThreadLiveTokenUsage?.outputTokens ?? null}
++                                claveThroughput={{
++                                  outputTokens: activeThreadLiveTokenUsage?.outputTokens ?? null,
++                                  lastTurnOutputTokens:
++                                    activeThreadLastTurn?.turnTokenUsage?.outputTokens ??
++                                    activeThreadLastTurn?.tokenUsage?.outputTokens ??
++                                    null,
++                                  lastTurnStartedAt:
++                                    activeThreadLastTurn?.startedAt?.epochMilliseconds ?? null,
++                                  lastTurnCompletedAt:
++                                    activeThreadLastTurn?.completedAt?.epochMilliseconds ?? null,
++                                }}
                                  keepFullHistory={keepFullHistory}
                                  onToggleKeepFullHistory={toggleKeepFullHistoryStable}
                                  sideChatAvailable={sideChat.available}
@@ -372,7 +434,7 @@ index b15da421..e0ef178d 100644
            <ComposerPermissionsSection
              runtimeMode={mode}
 diff --git a/apps/web/src/components/chat/ChatComposer.tsx b/apps/web/src/components/chat/ChatComposer.tsx
-index ea0d626c..9cbc05f8 100644
+index ea0d626c..ec664ac3 100644
 --- a/apps/web/src/components/chat/ChatComposer.tsx
 +++ b/apps/web/src/components/chat/ChatComposer.tsx
 @@ -4,6 +4,7 @@ import { recordingFile } from "../files/voiceWaveform";
@@ -392,24 +454,38 @@ index ea0d626c..9cbc05f8 100644
  import { ComposerFooterPrimaryActions } from "./ComposerFooterControls";
  import { ComposerPendingUserInputPanel } from "./ComposerPendingUserInputPanel";
  import { resolveComposerMenuActiveItemId } from "./composerMenuHighlight";
-@@ -494,6 +497,10 @@ export interface ChatComposerProps {
+@@ -494,6 +497,15 @@ export interface ChatComposerProps {
    /** The Scroll to end button is showing just above the composer, where the level pill floats. */
    scrollToEndShown?: boolean;
    resumeCompactionTokens: number | null;
 +  /** Clave: the thread's context window, shown in the composer footer. */
 +  claveContextUsage?: ContextWindowSnapshot | null;
-+  /** Clave: output tokens the provider has reported for the running turn. */
-+  claveOutputTokens?: number | null;
++  /** Clave: output tokens the provider has reported for the running turn, and the last turn. */
++  claveThroughput?: {
++    readonly outputTokens: number | null;
++    readonly lastTurnOutputTokens: number | null;
++    readonly lastTurnStartedAt: number | null;
++    readonly lastTurnCompletedAt: number | null;
++  } | null;
    keepFullHistory: boolean;
    onToggleKeepFullHistory: () => void;
    onUsageLimitsCommand?: (() => void) | undefined;
-@@ -4955,6 +4962,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+@@ -4955,6 +4967,22 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                      data-chat-composer-footer-controls="true"
                      className={cn("relative flex min-w-0 flex-1 items-center justify-end gap-0.5")}
                    >
 +                    <ClaveThroughput
 +                      running={phase === "running" || phase === "connecting"}
-+                      outputTokens={props.claveOutputTokens ?? null}
++                      outputTokens={props.claveThroughput?.outputTokens ?? null}
++                      lastTurn={
++                        props.claveThroughput == null
++                          ? null
++                          : {
++                              outputTokens: props.claveThroughput.lastTurnOutputTokens,
++                              startedAt: props.claveThroughput.lastTurnStartedAt,
++                              completedAt: props.claveThroughput.lastTurnCompletedAt,
++                            }
++                      }
 +                      threadKey={activeThreadId ?? null}
 +                      className="mr-2"
 +                    />
@@ -514,10 +590,10 @@ index 00000000..b6bf3304
 +}
 diff --git a/apps/web/src/components/chat/ClaveThroughput.browser.test.tsx b/apps/web/src/components/chat/ClaveThroughput.browser.test.tsx
 new file mode 100644
-index 00000000..ea701a1f
+index 00000000..22de4cea
 --- /dev/null
 +++ b/apps/web/src/components/chat/ClaveThroughput.browser.test.tsx
-@@ -0,0 +1,42 @@
+@@ -0,0 +1,74 @@
 +import { describe, expect, it, vi } from "vite-plus/test";
 +
 +import { fakeTimers, render } from "../../../test/render";
@@ -548,6 +624,38 @@ index 00000000..ea701a1f
 +    expect(meter?.getAttribute("data-running")).toBe("true");
 +  });
 +
++  it("shows the finished turn's average before anything runs here", async () => {
++    using _timers = fakeTimers();
++    vi.setSystemTime(BASE);
++    const screen = await render(
++      <ClaveThroughput
++        running={false}
++        outputTokens={null}
++        threadKey="a"
++        lastTurn={{ outputTokens: 600, startedAt: BASE - 20_000, completedAt: BASE }}
++      />,
++    );
++
++    const meter = screen.container.querySelector("[data-clave-throughput]");
++    expect(meter?.textContent).toContain("30");
++    expect(meter?.getAttribute("data-source")).toBe("turn");
++  });
++
++  it("prefers the live measurement to the finished turn's average", async () => {
++    using _timers = fakeTimers();
++    vi.setSystemTime(BASE);
++    const lastTurn = { outputTokens: 600, startedAt: BASE - 20_000, completedAt: BASE };
++    const screen = await render(
++      <ClaveThroughput running outputTokens={0} threadKey="a" lastTurn={lastTurn} />,
++    );
++    vi.setSystemTime(BASE + 1_000);
++    await screen.rerender(<ClaveThroughput running outputTokens={90} threadKey="a" lastTurn={lastTurn} />);
++
++    const meter = screen.container.querySelector("[data-clave-throughput]");
++    expect(meter?.textContent).toContain("90");
++    expect(meter?.getAttribute("data-source")).toBe("live");
++  });
++
 +  it("forgets the measurement when the thread changes", async () => {
 +    using _timers = fakeTimers();
 +    vi.setSystemTime(BASE);
@@ -562,14 +670,15 @@ index 00000000..ea701a1f
 +});
 diff --git a/apps/web/src/components/chat/ClaveThroughput.tsx b/apps/web/src/components/chat/ClaveThroughput.tsx
 new file mode 100644
-index 00000000..735b5e66
+index 00000000..bdc0ac67
 --- /dev/null
 +++ b/apps/web/src/components/chat/ClaveThroughput.tsx
-@@ -0,0 +1,98 @@
+@@ -0,0 +1,119 @@
 +import { useGT } from "gt-react";
 +import { useEffect, useRef, useState } from "react";
 +import {
 +  appendThroughputSample,
++  averageThroughput,
 +  formatThroughput,
 +  pruneThroughputSamples,
 +  throughputTokensPerSecond,
@@ -588,11 +697,18 @@ index 00000000..735b5e66
 +export function ClaveThroughput({
 +  running,
 +  outputTokens,
++  lastTurn,
 +  threadKey,
 +  className,
 +}: {
 +  readonly running: boolean;
 +  readonly outputTokens: number | null;
++  /** The turn that already finished, so a reload has a figure before the next one runs. */
++  readonly lastTurn?: {
++    readonly outputTokens: number | null;
++    readonly startedAt: number | null;
++    readonly completedAt: number | null;
++  } | null;
 +  /** Reset the measurement when the composer starts showing another thread. */
 +  readonly threadKey?: string | null;
 +  readonly className?: string;
@@ -635,21 +751,34 @@ index 00000000..735b5e66
 +    return () => window.clearInterval(timer);
 +  }, [running]);
 +
-+  if (rate === null) return null;
++  const average =
++    rate === null
++      ? averageThroughput({
++          tokens: lastTurn?.outputTokens ?? null,
++          startedAt: lastTurn?.startedAt ?? null,
++          completedAt: lastTurn?.completedAt ?? null,
++        })
++      : null;
++  const measured = rate ?? average;
++  if (measured === null) return null;
 +
-+  const value = formatThroughput(rate);
++  const value = formatThroughput(measured);
 +  if (value === "") return null;
 +
 +  const tokens = outputTokens === null ? null : Math.round(outputTokens);
-+  const rateDetail = gt`${{ rate: value }} tokens per second`;
++  const liveDetail = gt`${{ rate: value }} tokens per second`;
++  const averageDetail = gt`${{ rate: value }} tokens per second, averaged over the last turn`;
 +  const tokensDetail =
 +    tokens === null ? null : gt`${{ tokens: tokens.toLocaleString() }} output tokens so far`;
-+  const detail = [rateDetail, tokensDetail].filter(Boolean).join(", ");
++  const detail = [rate === null ? averageDetail : liveDetail, tokensDetail]
++    .filter(Boolean)
++    .join(", ");
 +
 +  return (
 +    <span
 +      data-clave-throughput
 +      data-running={running ? "true" : "false"}
++      data-source={rate === null ? "turn" : "live"}
 +      className={cn(
 +        "inline-flex select-none items-center gap-1.5 px-1 text-[11px] leading-none text-muted-foreground",
 +        !running && "opacity-70",
