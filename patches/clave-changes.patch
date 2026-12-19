@@ -662,7 +662,7 @@ index 00000000..b6bf3304
 +}
 diff --git a/apps/web/src/components/chat/ClaveThroughput.browser.test.tsx b/apps/web/src/components/chat/ClaveThroughput.browser.test.tsx
 new file mode 100644
-index 00000000..a1666101
+index 00000000..2bab1133
 --- /dev/null
 +++ b/apps/web/src/components/chat/ClaveThroughput.browser.test.tsx
 @@ -0,0 +1,78 @@
@@ -694,7 +694,7 @@ index 00000000..a1666101
 +    expect(meter?.textContent).toContain("tok/s");
 +    expect(meter?.textContent).toContain("40");
 +    expect(meter?.getAttribute("data-running")).toBe("true");
-+    // Live counts draw a trace; the average state draws a dotted rule in its place.
++    // Live counts ride the rail as a trace; the rest state is the bare rail.
 +    expect(meter?.querySelector("path")).not.toBeNull();
 +  });
 +
@@ -714,7 +714,7 @@ index 00000000..a1666101
 +    expect(meter?.textContent).toContain("30");
 +    expect(meter?.getAttribute("data-source")).toBe("turn");
 +    expect(meter?.querySelector("path")).toBeNull();
-+    expect(meter?.querySelector("line")).not.toBeNull();
++    expect(meter?.querySelector("rect")).not.toBeNull();
 +  });
 +
 +  it("prefers the live measurement to the finished turn's average", async () => {
@@ -746,10 +746,10 @@ index 00000000..a1666101
 +});
 diff --git a/apps/web/src/components/chat/ClaveThroughput.tsx b/apps/web/src/components/chat/ClaveThroughput.tsx
 new file mode 100644
-index 00000000..1ba798de
+index 00000000..06e7bb0b
 --- /dev/null
 +++ b/apps/web/src/components/chat/ClaveThroughput.tsx
-@@ -0,0 +1,146 @@
+@@ -0,0 +1,143 @@
 +import { useGT } from "gt-react";
 +import { useEffect, useState } from "react";
 +import {
@@ -837,7 +837,7 @@ index 00000000..1ba798de
 +  if (value === "") return null;
 +
 +  const live = rate !== null;
-+  const trace = live ? throughputSparklinePath(samples, 24, 8) : "";
++  const trace = live ? throughputSparklinePath(samples, 32, 8) : "";
 +  const tokens = outputTokens === null ? null : Math.round(outputTokens);
 +  const rateDetail = live
 +    ? gt`${{ rate: value }} tokens per second`
@@ -853,7 +853,6 @@ index 00000000..1ba798de
 +      data-source={live ? "live" : "turn"}
 +      className={cn(
 +        "inline-flex select-none items-center gap-1.5 px-1 text-[11px] leading-none text-muted-foreground",
-+        !live && "opacity-70",
 +        className,
 +      )}
 +      title={detail}
@@ -861,34 +860,32 @@ index 00000000..1ba798de
 +      role="img"
 +    >
 +      <span className="uppercase tracking-[0.08em]">tok/s</span>
++      {/* The same rail the context meter uses: at rest it is the hairline alone, and a
++          measurement rides it as a trace. Never a row of dots, which reads as a defect. */}
 +      <svg
-+        width={24}
++        width={32}
 +        height={8}
-+        viewBox="0 0 24 8"
++        viewBox="0 0 32 8"
 +        fill="none"
 +        aria-hidden="true"
-+        className="overflow-visible text-[var(--app-theme-accent,var(--primary))]"
++        className="overflow-visible"
 +      >
-+        {trace === "" ? (
-+          // A finished turn has no trace to draw; the rule keeps the footer's width steady.
-+          <line
-+            x1={0}
-+            y1={7.5}
-+            x2={24}
-+            y2={7.5}
-+            stroke="currentColor"
-+            strokeWidth={1}
-+            strokeOpacity={0.4}
-+            strokeDasharray="1 2"
-+          />
-+        ) : (
++        <rect
++          x={0}
++          y={2.5}
++          width={32}
++          height={3}
++          rx={1}
++          className="fill-[var(--clave-hairline-strong)]"
++        />
++        {trace === "" ? null : (
 +          <path
 +            d={trace}
 +            stroke="currentColor"
 +            strokeWidth={1}
 +            strokeLinecap="round"
 +            strokeLinejoin="round"
-+            strokeOpacity={0.8}
++            className="text-[var(--app-theme-accent,var(--primary))]"
 +          />
 +        )}
 +      </svg>

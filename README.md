@@ -85,9 +85,10 @@ on your follow-up setting), and when nothing runs it sends in place. The
 `composer.sendAndNextThread` command is still there, bound to the same keys on
 macOS and available to rebind anywhere.
 
-**Speed, in view.** `tok/s ⣿ 42` sits beside the context meter: a 24×8 trace of
-the speed of each gap between reports, the number, and a dotted rule in place of
-the trace when the figure is an average. It is the slope of the output-token
+**Speed, in view.** `tok/s 42` sits beside the context meter and shares its rail: the same 32×3
+hairline, with a trace of the speed of each gap between reports riding on it
+while counts arrive, and the bare rail when the figure is an average. It is the
+slope of the output-token
 count the provider reports, sampled on this machine. Providers
 that stream counts get a live figure; providers that only report a total at the
 end get that turn's average, because a new turn seeds its own zero. When there
