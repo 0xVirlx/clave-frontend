@@ -86,17 +86,20 @@ on your follow-up setting), and when nothing runs it sends in place. The
 macOS and available to rebind anywhere.
 
 **Speed, in view.** `tok/s 42` sits beside the context meter and shares its
-rail: the same 32×3 hairline, with a filled curve riding on it while counts
-arrive. The meter reads the token count on a 200 ms clock rather than on every
-report, which is what gives the curve its rises and dips: text arrives in bursts,
-and a pause reads as a dip. It is the slope of the count, measured on this
-machine, and a provider that streams counts gets a live figure. A provider that only reports a total at the end still
-writes text, and that text is a measurement of its own: the meter falls back to
-it at four characters to the token, marks the figure with a tilde, and says on
-hover that it is an estimate. Where there is neither, it reads the last finished
-turn from its token count and its wall time, which is an average and says so.
-Nothing is invented: with no measurement to stand on the meter stays away, and
-it forgets the last number when you change threads.
+rail: the same 32×3 hairline, with a filled curve riding on it while the turn
+runs and staying there when it finishes, so the shape of the last turn is still
+readable. The meter samples both the output count the provider reports and the
+count the written text implies on a 200 ms clock, which is what gives the curve
+its rises and dips: text arrives in bursts, and a pause reads as a dip. The
+provider's count wins when it can be read, even when a per-message count starts
+over mid-turn: the peak is carried forward into a rising total. A provider that
+only reports a total at the end still writes text, and that text is a
+measurement of its own at four characters to the token; the estimate is marked
+with a tilde, says on hover that it is one, and never counts a previous turn's
+text. Where there is neither, it reads the last finished turn from its token
+count and its wall time, which is an average and says so. Nothing is invented:
+with no measurement to stand on the meter stays away, and it forgets the last
+number when you change threads.
 
 The estimate reaches the context rail too, as a translucent stretch past the
 solid fill, so the window visibly fills while a turn runs. The printed

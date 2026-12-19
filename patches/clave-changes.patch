@@ -185,14 +185,16 @@ index 0000000000..a8d88a213a
 +});
 diff --git a/apps/web/src/claveThroughput.test.ts b/apps/web/src/claveThroughput.test.ts
 new file mode 100644
-index 0000000000..502d868049
+index 0000000000..0e05998a19
 --- /dev/null
 +++ b/apps/web/src/claveThroughput.test.ts
-@@ -0,0 +1,172 @@
+@@ -0,0 +1,207 @@
 +import { describe, expect, it } from "vite-plus/test";
 +import {
++  advanceThroughputCounter,
 +  appendThroughputSample,
 +  averageThroughput,
++  INITIAL_THROUGHPUT_COUNTER,
 +  estimateOutputTokensFromText,
 +  formatThroughput,
 +  pruneThroughputSamples,
@@ -269,6 +271,26 @@ index 0000000000..502d868049
 +        { at: 1_200, tokens: 0 },
 +      ),
 +    ).toEqual([{ at: 1_200, tokens: 0 }]);
++  });
++});
++
++describe("advanceThroughputCounter", () => {
++  it("adds nothing to a count that only grows", () => {
++    const first = advanceThroughputCounter(INITIAL_THROUGHPUT_COUNTER, 50);
++    const second = advanceThroughputCounter(first.counter, 120);
++    expect(first.tokens).toBe(50);
++    expect(second.tokens).toBe(120);
++  });
++
++  it("carries the peak when the count starts over mid-turn", () => {
++    let counter = INITIAL_THROUGHPUT_COUNTER;
++    const tokens: number[] = [];
++    for (const raw of [50, 120, 30, 70]) {
++      const next = advanceThroughputCounter(counter, raw);
++      counter = next.counter;
++      tokens.push(next.tokens);
++    }
++    expect(tokens).toEqual([50, 120, 150, 190]);
 +  });
 +});
 +
@@ -351,6 +373,19 @@ index 0000000000..502d868049
 +  it("draws nothing without a curve", () => {
 +    expect(throughputSparklineArea([{ at: 0, tokens: 5 }], 32, 9)).toBe("");
 +  });
++
++  it("fills nothing under a steady stream", () => {
++    const steady = [
++      { at: 0, tokens: 0 },
++      { at: 200, tokens: 10 },
++      { at: 400, tokens: 20 },
++      { at: 600, tokens: 30 },
++    ];
++    expect(throughputSparklineArea(steady, 32, 9)).toBe("");
++    // Still a trace, drawn as a rule at mid height rather than glued to the top edge.
++    const path = throughputSparklinePath(steady, 32, 9);
++    expect(path).toContain("4.5");
++  });
 +});
 +
 +describe("formatThroughput", () => {
@@ -363,10 +398,10 @@ index 0000000000..502d868049
 +});
 diff --git a/apps/web/src/claveThroughput.ts b/apps/web/src/claveThroughput.ts
 new file mode 100644
-index 0000000000..396e458bbb
+index 0000000000..16766692c2
 --- /dev/null
 +++ b/apps/web/src/claveThroughput.ts
-@@ -0,0 +1,155 @@
+@@ -0,0 +1,191 @@
 +/**
 + * Clave: tokens per second, measured on this machine.
 + *
@@ -383,6 +418,33 @@ index 0000000000..396e458bbb
 +  readonly at: number;
 +  /** Output tokens the provider has reported so far in this turn. */
 +  readonly tokens: number;
++}
++
++/**
++ * A provider's live token count is usually per message, not per turn: it climbs while one
++ * message streams and starts again from a low number on the next, and a drop also happens
++ * when a new turn replaces the previous count. Carrying the last peak into a base turns
++ * either into a counter that only ever grows, so the curve keeps its history.
++ */
++export interface ThroughputCounter {
++  readonly base: number;
++  readonly last: number | null;
++}
++
++export const INITIAL_THROUGHPUT_COUNTER: ThroughputCounter = { base: 0, last: null };
++
++export function advanceThroughputCounter(
++  counter: ThroughputCounter,
++  raw: number,
++): { readonly counter: ThroughputCounter; readonly tokens: number } {
++  if (counter.last === null) {
++    return { counter: { base: 0, last: raw }, tokens: raw };
++  }
++  if (raw < counter.last) {
++    const base = counter.base + counter.last;
++    return { counter: { base, last: raw }, tokens: base + raw };
++  }
++  return { counter: { base: counter.base, last: raw }, tokens: counter.base + raw };
 +}
 +
 +/** Samples older than this are dropped: the meter reads the recent slope. */
@@ -491,10 +553,16 @@ index 0000000000..396e458bbb
 +  }
 +  if (rates.length === 0) return "";
 +  const peak = Math.max(...rates, 1);
++  const lowest = Math.min(...rates);
 +  const step = rates.length === 1 ? width : width / (rates.length - 1);
++  // A steady stream has no shape to show. Scaled to its own peak it would sit flat on the
++  // top edge, which reads as a filled bar; a mid-height rule says "no variation" instead.
++  const steady = peak - lowest <= peak * 0.08;
 +  const points = rates.map((rate, index) => {
 +    const x = Math.round(index * step * 10) / 10;
-+    const y = Math.round((height - (rate / peak) * (height - 1)) * 10) / 10;
++    const y = steady
++      ? Math.round((height / 2) * 10) / 10
++      : Math.round((height - 1 - (rate / peak) * (height - 2)) * 10) / 10;
 +    return `${index === 0 ? "M" : "L"}${x} ${y}`;
 +  });
 +  return points.join(" ");
@@ -508,6 +576,9 @@ index 0000000000..396e458bbb
 +): string {
 +  const line = throughputSparklinePath(samples, width, height);
 +  if (line === "") return "";
++  // A flat trace fills nothing: there is no shape under it to shade.
++  const heights = [...line.matchAll(/[ML][\d.]+ ([\d.]+)/g)].map((match) => Number(match[1]));
++  if (new Set(heights).size <= 1) return "";
 +  const first = line.split(" ").at(0)?.slice(1) ?? "0";
 +  return `${line} L${width} ${height} L${first} ${height} Z`;
 +}
@@ -523,26 +594,10 @@ index 0000000000..396e458bbb
 +    : String(Math.round(tokensPerSecond));
 +}
 diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
-index e81c8433e7..ecb7f9149f 100644
+index e81c8433e7..9cf309f84d 100644
 --- a/apps/web/src/components/ChatView.tsx
 +++ b/apps/web/src/components/ChatView.tsx
-@@ -323,6 +323,7 @@ import {
-   useEnvironments,
-   usePrimaryEnvironment,
- } from "../state/environments";
-+import { estimateOutputTokensFromText } from "../claveThroughput";
- import {
-   resolveThreadDetailRef,
-   useEnvironmentSupportsServerBrowser,
-@@ -330,6 +331,7 @@ import {
-   useQuietThreadProjection,
-   useThreadUpdatedAt,
-   useThreadLastVisitedAt,
-+  useAssistantMessageText,
-   useQuietThreadVisibleTurnItems,
-   useThreadError,
-   useThreadStatus,
-@@ -715,7 +717,31 @@ export default function ChatView(props: ChatViewProps) {
+@@ -715,6 +715,17 @@ export default function ChatView(props: ChatViewProps) {
      serverProjection,
      activeProviderThread,
    );
@@ -558,31 +613,16 @@ index e81c8433e7..ecb7f9149f 100644
 +        .at(-1) ?? null)
 +    : null;
    const serverVisibleTurnItems = useQuietThreadVisibleTurnItems(routeThreadDetailRef);
-+  // Clave: a provider that reports no counts until the turn ends still writes text. That
-+  // text is a measurement of its own, so the meters fall back to it, and say they did.
-+  // Every adapter but Claude and Codex reports its text without the streaming flag, so
-+  // the last assistant row is the one to watch, whatever the flag says.
-+  const streamingAssistantItemId = serverVisibleTurnItems.findLast(
-+    (row) => row.item.type === "assistant_message",
-+  )?.item.id;
-+  const streamingAssistantText = useAssistantMessageText(
-+    routeThreadDetailRef,
-+    streamingAssistantItemId,
-+  );
-+  const claveEstimatedOutputTokens =
-+    streamingAssistantText === null ? null : estimateOutputTokensFromText(streamingAssistantText);
    const serverThreadHistory = useThreadHistory(routeThreadDetailRef);
    const loadOldestTimelineHistory = (signal: AbortSignal) => {
-     if (routeThreadDetailRef === null) return;
-@@ -4415,6 +4441,20 @@ export default function ChatView(props: ChatViewProps) {
+@@ -4415,6 +4426,19 @@ export default function ChatView(props: ChatViewProps) {
                                      : composerBannerItems
                                  }
                                  resumeCompactionTokens={resumeCompactionTokens}
++                                claveThreadRef={routeThreadDetailRef}
 +                                claveContextUsage={activeContextWindow}
-+                                claveEstimatedExtraTokens={claveEstimatedOutputTokens}
 +                                claveThroughput={{
 +                                  outputTokens: activeThreadLiveTokenUsage?.outputTokens ?? null,
-+                                  estimatedOutputTokens: claveEstimatedOutputTokens,
 +                                  lastTurnOutputTokens:
 +                                    activeThreadLastTurn?.turnTokenUsage?.outputTokens ??
 +                                    activeThreadLastTurn?.tokenUsage?.outputTokens ??
@@ -649,7 +689,7 @@ index b15da4218f..e0ef178dab 100644
            <ComposerPermissionsSection
              runtimeMode={mode}
 diff --git a/apps/web/src/components/chat/ChatComposer.tsx b/apps/web/src/components/chat/ChatComposer.tsx
-index ea0d626c96..3ef4f78b25 100644
+index ea0d626c96..a10a19e03d 100644
 --- a/apps/web/src/components/chat/ChatComposer.tsx
 +++ b/apps/web/src/components/chat/ChatComposer.tsx
 @@ -4,6 +4,7 @@ import { recordingFile } from "../files/voiceWaveform";
@@ -660,42 +700,42 @@ index ea0d626c96..3ef4f78b25 100644
  import type { ComposerAttachmentInsertion } from "../composerAttachmentInsertion";
  import { DESKTOP_PASTE_AS_TEXT_EVENT } from "../../lib/desktopPasteAsText";
  import { useOwnerWindow } from "../../lib/ownerWindow";
-@@ -264,6 +265,8 @@ import {
+@@ -264,6 +265,7 @@ import {
    ComposerRestingImagePreviews,
  } from "./ComposerAttachmentStrip";
  import { CollapsedComposerStopAction, ComposerPrimaryActions } from "./ComposerPrimaryActions";
-+import { ClaveContextMeter } from "./ClaveContextMeter";
-+import { ClaveThroughput } from "./ClaveThroughput";
++import { ClaveFooterMeters } from "./ClaveFooterMeters";
  import { ComposerFooterPrimaryActions } from "./ComposerFooterControls";
  import { ComposerPendingUserInputPanel } from "./ComposerPendingUserInputPanel";
  import { resolveComposerMenuActiveItemId } from "./composerMenuHighlight";
-@@ -494,6 +497,18 @@ export interface ChatComposerProps {
+@@ -494,6 +496,17 @@ export interface ChatComposerProps {
    /** The Scroll to end button is showing just above the composer, where the level pill floats. */
    scrollToEndShown?: boolean;
    resumeCompactionTokens: number | null;
++  /** Clave: the thread whose live text the footer meters measure. */
++  claveThreadRef?: ScopedThreadRef | null;
 +  /** Clave: the thread's context window, shown in the composer footer. */
 +  claveContextUsage?: ContextWindowSnapshot | null;
 +  /** Clave: output tokens the provider has reported for the running turn, and the last turn. */
 +  claveThroughput?: {
 +    readonly outputTokens: number | null;
-+    readonly estimatedOutputTokens: number | null;
 +    readonly lastTurnOutputTokens: number | null;
 +    readonly lastTurnStartedAt: number | null;
 +    readonly lastTurnCompletedAt: number | null;
 +  } | null;
-+  /** Clave: tokens the text being written implies, so the context rail fills live. */
-+  claveEstimatedExtraTokens?: number | null;
    keepFullHistory: boolean;
    onToggleKeepFullHistory: () => void;
    onUsageLimitsCommand?: (() => void) | undefined;
-@@ -4955,6 +4970,27 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+@@ -4955,6 +4968,23 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                      data-chat-composer-footer-controls="true"
                      className={cn("relative flex min-w-0 flex-1 items-center justify-end gap-0.5")}
                    >
-+                    <ClaveThroughput
++                    <ClaveFooterMeters
++                      threadRef={props.claveThreadRef ?? null}
++                      activeRunId={activeThread?.runtime?.activeRunId ?? null}
 +                      running={phase === "running" || phase === "connecting"}
++                      usage={props.claveContextUsage ?? null}
 +                      outputTokens={props.claveThroughput?.outputTokens ?? null}
-+                      estimatedOutputTokens={props.claveThroughput?.estimatedOutputTokens ?? null}
 +                      lastTurn={
 +                        props.claveThroughput == null
 +                          ? null
@@ -706,12 +746,6 @@ index ea0d626c96..3ef4f78b25 100644
 +                            }
 +                      }
 +                      threadKey={activeThreadId ?? null}
-+                      className="mr-2"
-+                    />
-+                    <ClaveContextMeter
-+                      usage={props.claveContextUsage ?? null}
-+                      estimatedExtraTokens={props.claveEstimatedExtraTokens ?? null}
-+                      className="mr-1"
 +                    />
                      {composerControls}
                    </div>
@@ -835,12 +869,80 @@ index 0000000000..f951321621
 +    </span>
 +  );
 +}
+diff --git a/apps/web/src/components/chat/ClaveFooterMeters.tsx b/apps/web/src/components/chat/ClaveFooterMeters.tsx
+new file mode 100644
+index 0000000000..effa34d98a
+--- /dev/null
++++ b/apps/web/src/components/chat/ClaveFooterMeters.tsx
+@@ -0,0 +1,62 @@
++import type { ContextWindowSnapshot } from "@t3tools/client-runtime/state/context-window";
++import type { ScopedThreadRef } from "@t3tools/contracts";
++import { estimateOutputTokensFromText } from "../../claveThroughput";
++import { useAssistantMessageText, useQuietThreadVisibleTurnItems } from "../../state/entities";
++import { ClaveContextMeter } from "./ClaveContextMeter";
++import { ClaveThroughput } from "./ClaveThroughput";
++
++/**
++ * Clave: the two composer meters. They read the live assistant text themselves so that
++ * ChatView keeps rendering on structure only, and the estimate belongs to the running
++ * turn: it starts when the turn's own assistant row appears and is gone at rest.
++ */
++export function ClaveFooterMeters({
++  threadRef,
++  activeRunId,
++  running,
++  usage,
++  outputTokens,
++  lastTurn,
++  threadKey,
++}: {
++  readonly threadRef: ScopedThreadRef | null;
++  readonly activeRunId: string | null;
++  readonly running: boolean;
++  readonly usage: ContextWindowSnapshot | null;
++  readonly outputTokens: number | null;
++  readonly lastTurn?: {
++    readonly outputTokens: number | null;
++    readonly startedAt: number | null;
++    readonly completedAt: number | null;
++  } | null;
++  readonly threadKey?: string | null;
++}) {
++  const visibleTurnItems = useQuietThreadVisibleTurnItems(threadRef);
++  // The running turn's own assistant row: a finished turn's text is not this turn's output.
++  const assistantItemId =
++    running && activeRunId !== null
++      ? visibleTurnItems.findLast(
++          (row) => row.item.type === "assistant_message" && row.item.runId === activeRunId,
++        )?.item.id
++      : undefined;
++  const assistantText = useAssistantMessageText(threadRef, assistantItemId);
++  const estimatedTokens =
++    running && assistantText !== null ? estimateOutputTokensFromText(assistantText) : null;
++  return (
++    <>
++      <ClaveThroughput
++        running={running}
++        outputTokens={outputTokens}
++        estimatedOutputTokens={estimatedTokens}
++        lastTurn={lastTurn ?? null}
++        threadKey={threadKey ?? null}
++        className="mr-2"
++      />
++      <ClaveContextMeter
++        usage={usage}
++        estimatedExtraTokens={estimatedTokens}
++        className="mr-1"
++      />
++    </>
++  );
++}
 diff --git a/apps/web/src/components/chat/ClaveThroughput.browser.test.tsx b/apps/web/src/components/chat/ClaveThroughput.browser.test.tsx
 new file mode 100644
-index 0000000000..89e5c34235
+index 0000000000..eab3549c14
 --- /dev/null
 +++ b/apps/web/src/components/chat/ClaveThroughput.browser.test.tsx
-@@ -0,0 +1,152 @@
+@@ -0,0 +1,188 @@
 +import { describe, expect, it, vi } from "vite-plus/test";
 +
 +import { act, fakeTimers, render } from "../../../test/render";
@@ -980,6 +1082,42 @@ index 0000000000..89e5c34235
 +    expect(element?.getAttribute("data-source")).toBe("live");
 +  });
 +
++  it("keeps the finished turn's trace on the rail", async () => {
++    using _timers = fakeTimers();
++    vi.setSystemTime(BASE);
++    const screen = await render(<ClaveThroughput running outputTokens={0} threadKey="a" />);
++    await tick(SAMPLE_MS);
++    await screen.rerender(<ClaveThroughput running outputTokens={90} threadKey="a" />);
++    await settle();
++    expect(meter(screen.container)?.querySelector("path")).not.toBeNull();
++
++    await screen.rerender(<ClaveThroughput running={false} outputTokens={90} threadKey="a" />);
++    const element = meter(screen.container);
++    expect(element?.getAttribute("data-running")).toBe("false");
++    expect(element?.getAttribute("data-source")).toBe("live");
++    expect(element?.querySelector("path")).not.toBeNull();
++  });
++
++  it("keeps measuring when the provider's count starts over mid-turn", async () => {
++    using _timers = fakeTimers();
++    vi.setSystemTime(BASE);
++    const screen = await render(<ClaveThroughput running outputTokens={0} threadKey="a" />);
++    await tick(SAMPLE_MS);
++    await screen.rerender(<ClaveThroughput running outputTokens={100} threadKey="a" />);
++    await tick(SAMPLE_MS);
++    await tick(SAMPLE_MS);
++    // The next message of the same turn reports its own small count.
++    await screen.rerender(<ClaveThroughput running outputTokens={20} threadKey="a" />);
++    await tick(SAMPLE_MS);
++    await screen.rerender(<ClaveThroughput running outputTokens={80} threadKey="a" />);
++    await tick(SAMPLE_MS);
++
++    const element = meter(screen.container);
++    expect(element?.getAttribute("data-source")).toBe("live");
++    expect(element?.textContent).toMatch(/tok\/s\s*\d+/);
++    expect(element?.querySelector("path")).not.toBeNull();
++  });
++
 +  it("forgets the measurement when the thread changes", async () => {
 +    using _timers = fakeTimers();
 +    vi.setSystemTime(BASE);
@@ -995,17 +1133,18 @@ index 0000000000..89e5c34235
 +});
 diff --git a/apps/web/src/components/chat/ClaveThroughput.tsx b/apps/web/src/components/chat/ClaveThroughput.tsx
 new file mode 100644
-index 0000000000..063ef85ca8
+index 0000000000..74c028f01b
 --- /dev/null
 +++ b/apps/web/src/components/chat/ClaveThroughput.tsx
-@@ -0,0 +1,166 @@
+@@ -0,0 +1,199 @@
 +import { useGT } from "gt-react";
 +import { useEffect, useRef, useState } from "react";
 +import {
++  advanceThroughputCounter,
 +  appendThroughputSample,
 +  averageThroughput,
 +  formatThroughput,
-+  pruneThroughputSamples,
++  INITIAL_THROUGHPUT_COUNTER,
 +  THROUGHPUT_SAMPLE_INTERVAL_MS,
 +  throughputSparklineArea,
 +  throughputSparklinePath,
@@ -1014,15 +1153,26 @@ index 0000000000..063ef85ca8
 +} from "../../claveThroughput";
 +import { cn } from "../../lib/utils";
 +
++interface ThroughputStreams {
++  readonly provider: readonly ThroughputSample[];
++  readonly estimate: readonly ThroughputSample[];
++}
++
++const EMPTY_STREAMS: ThroughputStreams = { provider: [], estimate: [] };
++
 +/**
 + * Clave: how fast the model is writing, in the composer footer.
 + *
-+ * It reads the slope of the output-token count the provider reports, so it works
-+ * whether the provider streams counts or hands over a total at the end, and the
-+ * trace beside the number is the speed of each gap between reports. With no
-+ * samples, as after a reload, it reads the last finished turn from its tokens and
-+ * its wall time and draws a dotted rule instead of a curve, so the footer keeps
-+ * the same width either way. No measurement, no meter.
++ * It keeps two measurements of the same turn: the output count the provider reports and
++ * the count the written text implies, for providers that report nothing while they write.
++ * Each is read on a 200 ms clock as the slope of its own recent window; the provider's
++ * count wins when it can be read, and the text's estimate takes over when it cannot,
++ * marked with a tilde. Both counters can drop when a provider starts a new message mid-turn,
++ * so both are carried into a rising total instead of being thrown away.
++ *
++ * The trace of the finished turn stays on the rail when the turn ends, and the last
++ * finished turn's tokens and wall time stand in after a reload, when there is no trace to
++ * keep. No measurement, no meter.
 + */
 +export function ClaveThroughput({
 +  running,
@@ -1047,41 +1197,64 @@ index 0000000000..063ef85ca8
 +  readonly className?: string;
 +}) {
 +  const gt = useGT();
-+  const [samples, setSamples] = useState<readonly ThroughputSample[]>([]);
-+  // A provider count is exact, so it wins; the estimate keeps the meter alive when
-+  // there is nothing else to read.
-+  const tokens = outputTokens ?? estimatedOutputTokens ?? null;
-+  const estimated = outputTokens === null && estimatedOutputTokens != null;
-+  const tokensRef = useRef<number | null>(tokens);
-+  tokensRef.current = tokens;
++  const [streams, setStreams] = useState<ThroughputStreams>(EMPTY_STREAMS);
++  const rawRef = useRef<{ provider: number | null; estimate: number | null }>({
++    provider: outputTokens,
++    estimate: estimatedOutputTokens ?? null,
++  });
++  rawRef.current = { provider: outputTokens, estimate: estimatedOutputTokens ?? null };
++  const providerCounterRef = useRef(INITIAL_THROUGHPUT_COUNTER);
++  const estimateCounterRef = useRef(INITIAL_THROUGHPUT_COUNTER);
 +
-+  // A different thread has its own tokens; a measurement from the last one would lie.
++  // A different thread has its own turns; a measurement from the last one would lie.
 +  useEffect(() => {
-+    setSamples([]);
++    providerCounterRef.current = INITIAL_THROUGHPUT_COUNTER;
++    estimateCounterRef.current = INITIAL_THROUGHPUT_COUNTER;
++    setStreams(EMPTY_STREAMS);
 +  }, [threadKey]);
 +
 +  // Sampling on a clock rather than on every token is what gives the trace its rises
-+  // and dips: a steady stream still arrives in bursts, and a pause reads as a dip.
++  // and dips: a steady stream still arrives in bursts, and a pause reads as a dip. When
++  // the turn ends the samples stay put so its shape remains readable.
 +  useEffect(() => {
-+    if (!running) {
-+      setSamples([]);
-+      return;
-+    }
-+    setSamples([{ at: Date.now(), tokens: tokensRef.current ?? 0 }]);
-+    const timer = window.setInterval(() => {
++    if (!running) return;
++    providerCounterRef.current = INITIAL_THROUGHPUT_COUNTER;
++    estimateCounterRef.current = INITIAL_THROUGHPUT_COUNTER;
++    setStreams(EMPTY_STREAMS);
++    const takeSample = () => {
 +      const at = Date.now();
-+      const value = tokensRef.current;
-+      setSamples((current) =>
-+        pruneThroughputSamples(
-+          value === null ? current : appendThroughputSample(current, { at, tokens: value }),
-+          at,
-+        ),
-+      );
-+    }, THROUGHPUT_SAMPLE_INTERVAL_MS);
++      const raw = rawRef.current;
++      const providerNext =
++        raw.provider === null
++          ? null
++          : advanceThroughputCounter(providerCounterRef.current, raw.provider);
++      if (providerNext !== null) providerCounterRef.current = providerNext.counter;
++      const estimateNext =
++        raw.estimate === null
++          ? null
++          : advanceThroughputCounter(estimateCounterRef.current, raw.estimate);
++      if (estimateNext !== null) estimateCounterRef.current = estimateNext.counter;
++      setStreams((current) => ({
++        provider:
++          providerNext === null
++            ? current.provider
++            : appendThroughputSample(current.provider, { at, tokens: providerNext.tokens }),
++        estimate:
++          estimateNext === null
++            ? current.estimate
++            : appendThroughputSample(current.estimate, { at, tokens: estimateNext.tokens }),
++      }));
++    };
++    takeSample();
++    const timer = window.setInterval(takeSample, THROUGHPUT_SAMPLE_INTERVAL_MS);
 +    return () => window.clearInterval(timer);
-+  }, [running]);
++  }, [running, threadKey]);
 +
-+  const rate = throughputTokensPerSecond(samples);
++  const providerRate = throughputTokensPerSecond(streams.provider);
++  const estimateRate = throughputTokensPerSecond(streams.estimate);
++  const rate = providerRate ?? estimateRate;
++  const estimated = providerRate === null && estimateRate !== null;
++  const shownSamples = providerRate !== null ? streams.provider : streams.estimate;
 +  const average =
 +    rate === null
 +      ? averageThroughput({
@@ -1097,10 +1270,10 @@ index 0000000000..063ef85ca8
 +  if (shown === "") return null;
 +
 +  const live = rate !== null;
-+  const trace = live ? throughputSparklinePath(samples, 32, 9) : "";
-+  const area = live ? throughputSparklineArea(samples, 32, 9) : "";
++  const trace = live ? throughputSparklinePath(shownSamples, 32, 9) : "";
++  const area = live ? throughputSparklineArea(shownSamples, 32, 9) : "";
 +  const value = estimated ? `~${shown}` : shown;
-+  const counted = tokens === null ? null : Math.round(tokens);
++  const counted = live ? Math.round(shownSamples.at(-1)?.tokens ?? 0) : null;
 +  const rateDetail = estimated
 +    ? gt`About ${{ rate: shown }} tokens per second, estimated from the text being written`
 +    : live
@@ -1118,9 +1291,7 @@ index 0000000000..063ef85ca8
 +    <span
 +      data-clave-throughput
 +      data-running={running ? "true" : "false"}
-+      data-source={
-+        live ? (estimated ? "live-estimate" : "live") : estimated ? "turn-estimate" : "turn"
-+      }
++      data-source={live ? (estimated ? "live-estimate" : "live") : "turn"}
 +      className={cn(
 +        "inline-flex select-none items-center gap-1.5 px-1 text-[11px] leading-none text-muted-foreground",
 +        className,
