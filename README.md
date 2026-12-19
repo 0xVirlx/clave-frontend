@@ -85,6 +85,13 @@ on your follow-up setting), and when nothing runs it sends in place. The
 `composer.sendAndNextThread` command is still there, bound to the same keys on
 macOS and available to rebind anywhere.
 
+**Speed, in view.** `tok/s 42` sits beside the context meter: the slope of
+the output-token count the provider reports, sampled on this machine. Providers
+that stream counts get a live figure; providers that only report a total at the
+end get that turn's average, because a new turn seeds its own zero. Nothing is
+invented: with no measurement to stand on, the meter stays away, and it forgets
+the last number when you change threads.
+
 **Structure.** Radii drop to 2px on buttons, inputs, menus, popovers, bubbles and
 code blocks. Overlays separate with a 1px hairline instead of a shadow. Threads,
 the sidebar and the chat header are not divided by rules: they separate the way

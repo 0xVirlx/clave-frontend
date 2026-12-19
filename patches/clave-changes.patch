@@ -124,15 +124,197 @@ index 00000000..07a62c65
 +  border: 3px solid transparent;
 +  background-clip: content-box;
 +}
+diff --git a/apps/web/src/claveThroughput.test.ts b/apps/web/src/claveThroughput.test.ts
+new file mode 100644
+index 00000000..4b5054f1
+--- /dev/null
++++ b/apps/web/src/claveThroughput.test.ts
+@@ -0,0 +1,87 @@
++import { describe, expect, it } from "vite-plus/test";
++import {
++  appendThroughputSample,
++  formatThroughput,
++  pruneThroughputSamples,
++  throughputTokensPerSecond,
++} from "./claveThroughput";
++
++describe("throughputTokensPerSecond", () => {
++  it("reads the slope of the tokens reported", () => {
++    expect(
++      throughputTokensPerSecond([
++        { at: 0, tokens: 0 },
++        { at: 1_000, tokens: 40 },
++      ]),
++    ).toBeCloseTo(40, 5);
++  });
++
++  it("says nothing without a span to stand on", () => {
++    expect(throughputTokensPerSecond([])).toBeNull();
++    expect(throughputTokensPerSecond([{ at: 0, tokens: 30 }])).toBeNull();
++    expect(
++      throughputTokensPerSecond([
++        { at: 0, tokens: 0 },
++        { at: 200, tokens: 40 },
++      ]),
++    ).toBeNull();
++  });
++
++  it("says nothing when too few tokens moved", () => {
++    expect(
++      throughputTokensPerSecond([
++        { at: 0, tokens: 100 },
++        { at: 2_000, tokens: 104 },
++      ]),
++    ).toBeNull();
++  });
++
++  it("reads only the samples that are still in the window", () => {
++    const samples = pruneThroughputSamples(
++      [
++        { at: 0, tokens: 0 },
++        { at: 1_000, tokens: 10 },
++        { at: 9_000, tokens: 400 },
++      ],
++      9_000,
++    );
++    expect(samples.map((sample) => sample.at)).toEqual([9_000]);
++    expect(throughputTokensPerSecond(samples)).toBeNull();
++  });
++
++  it("keeps one sample per count, not one per render", () => {
++    const withRepeat = appendThroughputSample(
++      [
++        { at: 0, tokens: 0 },
++        { at: 1_000, tokens: 40 },
++      ],
++      { at: 1_400, tokens: 40 },
++    );
++    expect(withRepeat.at(-1)).toEqual({ at: 1_400, tokens: 40 });
++    // The count stood still for 400ms, so the slope is over the whole 1.4s.
++    expect(throughputTokensPerSecond(withRepeat)).toBeCloseTo(40 / 1.4, 5);
++  });
++});
++
++describe("appendThroughputSample", () => {
++  it("starts over when the count goes backwards, as it does on a new turn", () => {
++    expect(
++      appendThroughputSample(
++        [
++          { at: 0, tokens: 0 },
++          { at: 1_000, tokens: 40 },
++        ],
++        { at: 1_200, tokens: 0 },
++      ),
++    ).toEqual([{ at: 1_200, tokens: 0 }]);
++  });
++});
++
++describe("formatThroughput", () => {
++  it("keeps a decimal where a decimal means something", () => {
++    expect(formatThroughput(8.24)).toBe("8.2");
++    expect(formatThroughput(42.6)).toBe("43");
++    expect(formatThroughput(0)).toBe("");
++    expect(formatThroughput(Number.NaN)).toBe("");
++  });
++});
+diff --git a/apps/web/src/claveThroughput.ts b/apps/web/src/claveThroughput.ts
+new file mode 100644
+index 00000000..e28e7d0c
+--- /dev/null
++++ b/apps/web/src/claveThroughput.ts
+@@ -0,0 +1,82 @@
++/**
++ * Clave: tokens per second, measured on this machine.
++ *
++ * Providers report output tokens at different rhythms: some stream a new count
++ * every few hundred milliseconds, others only hand over a total when the turn
++ * ends. Both cases are the same curve, so the meter keeps a short window of
++ * (time, tokens) samples and reads the slope. When a provider only reports once,
++ * the slope is the whole turn and the meter shows the turn's average instead of
++ * nothing. A number it cannot compute is not shown at all.
++ */
++
++export interface ThroughputSample {
++  /** Milliseconds, from the same clock for every sample. */
++  readonly at: number;
++  /** Output tokens the provider has reported so far in this turn. */
++  readonly tokens: number;
++}
++
++/** Samples older than this are dropped: the meter reads the recent slope. */
++export const THROUGHPUT_WINDOW_MS = 4_000;
++/** Below this span a slope is noise, not a measurement. */
++export const THROUGHPUT_MIN_SPAN_MS = 600;
++/** Below this many tokens the same. */
++export const THROUGHPUT_MIN_TOKENS = 8;
++/** Keep the list short; the window alone would still let it grow with fast reporters. */
++export const THROUGHPUT_MAX_SAMPLES = 60;
++
++/**
++ * Record the provider's current count. A count that did not move replaces the
++ * last sample instead of appending, so an idle window does not look like a
++ * stall in the average.
++ */
++export function appendThroughputSample(
++  samples: readonly ThroughputSample[],
++  sample: ThroughputSample,
++): ThroughputSample[] {
++  const last = samples.at(-1);
++  // A count that went backwards is another turn: its tokens are not this turn's tokens.
++  if (last !== undefined && sample.tokens < last.tokens) return [sample];
++  const next =
++    last !== undefined && last.tokens === sample.tokens
++      ? [...samples.slice(0, -1), sample]
++      : [...samples, sample];
++  return pruneThroughputSamples(next, sample.at);
++}
++
++/** Drop what fell out of the window, and anything older than the newest sample. */
++export function pruneThroughputSamples(
++  samples: readonly ThroughputSample[],
++  now: number,
++): ThroughputSample[] {
++  const cutoff = now - THROUGHPUT_WINDOW_MS;
++  return samples.filter((sample) => sample.at >= cutoff).slice(-THROUGHPUT_MAX_SAMPLES);
++}
++
++/**
++ * Tokens per second over the samples that are still in the window. Null when
++ * the window does not cover enough time or enough tokens to be a measurement.
++ */
++export function throughputTokensPerSecond(
++  samples: readonly ThroughputSample[],
++): number | null {
++  if (samples.length < 2) return null;
++  const last = samples.at(-1);
++  const first = samples[0];
++  if (last === undefined || first === undefined) return null;
++  const spanMs = last.at - first.at;
++  const tokens = last.tokens - first.tokens;
++  if (spanMs < THROUGHPUT_MIN_SPAN_MS || tokens < THROUGHPUT_MIN_TOKENS) return null;
++  return (tokens / spanMs) * 1_000;
++}
++
++/**
++ * The number a person reads. One decimal below ten, where a change is
++ * interesting, whole numbers above it, where it is not.
++ */
++export function formatThroughput(tokensPerSecond: number): string {
++  if (!Number.isFinite(tokensPerSecond) || tokensPerSecond <= 0) return "";
++  return tokensPerSecond < 10
++    ? (Math.round(tokensPerSecond * 10) / 10).toFixed(1)
++    : String(Math.round(tokensPerSecond));
++}
 diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
-index e81c8433..2b62d874 100644
+index e81c8433..239c9644 100644
 --- a/apps/web/src/components/ChatView.tsx
 +++ b/apps/web/src/components/ChatView.tsx
-@@ -4415,6 +4415,7 @@ export default function ChatView(props: ChatViewProps) {
+@@ -4415,6 +4415,8 @@ export default function ChatView(props: ChatViewProps) {
                                      : composerBannerItems
                                  }
                                  resumeCompactionTokens={resumeCompactionTokens}
 +                                claveContextUsage={activeContextWindow}
++                                claveOutputTokens={activeThreadLiveTokenUsage?.outputTokens ?? null}
                                  keepFullHistory={keepFullHistory}
                                  onToggleKeepFullHistory={toggleKeepFullHistoryStable}
                                  sideChatAvailable={sideChat.available}
@@ -190,7 +372,7 @@ index b15da421..e0ef178d 100644
            <ComposerPermissionsSection
              runtimeMode={mode}
 diff --git a/apps/web/src/components/chat/ChatComposer.tsx b/apps/web/src/components/chat/ChatComposer.tsx
-index ea0d626c..1d158eb3 100644
+index ea0d626c..9cbc05f8 100644
 --- a/apps/web/src/components/chat/ChatComposer.tsx
 +++ b/apps/web/src/components/chat/ChatComposer.tsx
 @@ -4,6 +4,7 @@ import { recordingFile } from "../files/voiceWaveform";
@@ -201,27 +383,36 @@ index ea0d626c..1d158eb3 100644
  import type { ComposerAttachmentInsertion } from "../composerAttachmentInsertion";
  import { DESKTOP_PASTE_AS_TEXT_EVENT } from "../../lib/desktopPasteAsText";
  import { useOwnerWindow } from "../../lib/ownerWindow";
-@@ -264,6 +265,7 @@ import {
+@@ -264,6 +265,8 @@ import {
    ComposerRestingImagePreviews,
  } from "./ComposerAttachmentStrip";
  import { CollapsedComposerStopAction, ComposerPrimaryActions } from "./ComposerPrimaryActions";
 +import { ClaveContextMeter } from "./ClaveContextMeter";
++import { ClaveThroughput } from "./ClaveThroughput";
  import { ComposerFooterPrimaryActions } from "./ComposerFooterControls";
  import { ComposerPendingUserInputPanel } from "./ComposerPendingUserInputPanel";
  import { resolveComposerMenuActiveItemId } from "./composerMenuHighlight";
-@@ -494,6 +496,8 @@ export interface ChatComposerProps {
+@@ -494,6 +497,10 @@ export interface ChatComposerProps {
    /** The Scroll to end button is showing just above the composer, where the level pill floats. */
    scrollToEndShown?: boolean;
    resumeCompactionTokens: number | null;
 +  /** Clave: the thread's context window, shown in the composer footer. */
 +  claveContextUsage?: ContextWindowSnapshot | null;
++  /** Clave: output tokens the provider has reported for the running turn. */
++  claveOutputTokens?: number | null;
    keepFullHistory: boolean;
    onToggleKeepFullHistory: () => void;
    onUsageLimitsCommand?: (() => void) | undefined;
-@@ -4955,6 +4959,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+@@ -4955,6 +4962,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                      data-chat-composer-footer-controls="true"
                      className={cn("relative flex min-w-0 flex-1 items-center justify-end gap-0.5")}
                    >
++                    <ClaveThroughput
++                      running={phase === "running" || phase === "connecting"}
++                      outputTokens={props.claveOutputTokens ?? null}
++                      threadKey={activeThreadId ?? null}
++                      className="mr-2"
++                    />
 +                    <ClaveContextMeter usage={props.claveContextUsage ?? null} className="mr-1" />
                      {composerControls}
                    </div>
@@ -318,6 +509,158 @@ index 00000000..b6bf3304
 +        ) : null}
 +      </span>
 +      <span className="tabular-nums">{label ?? usedTokens}</span>
++    </span>
++  );
++}
+diff --git a/apps/web/src/components/chat/ClaveThroughput.browser.test.tsx b/apps/web/src/components/chat/ClaveThroughput.browser.test.tsx
+new file mode 100644
+index 00000000..ea701a1f
+--- /dev/null
++++ b/apps/web/src/components/chat/ClaveThroughput.browser.test.tsx
+@@ -0,0 +1,42 @@
++import { describe, expect, it, vi } from "vite-plus/test";
++
++import { fakeTimers, render } from "../../../test/render";
++import { ClaveThroughput } from "./ClaveThroughput";
++
++const BASE = new Date("2026-12-19T10:00:00.000Z").getTime();
++
++describe("ClaveThroughput", () => {
++  it("stays out of the way until it has a measurement", async () => {
++    using _timers = fakeTimers();
++    vi.setSystemTime(BASE);
++    const screen = await render(<ClaveThroughput running outputTokens={0} threadKey="a" />);
++
++    expect(screen.container.querySelector("[data-clave-throughput]")).toBeNull();
++  });
++
++  it("reads the slope of the reported tokens", async () => {
++    using _timers = fakeTimers();
++    vi.setSystemTime(BASE);
++    const screen = await render(<ClaveThroughput running outputTokens={0} threadKey="a" />);
++
++    vi.setSystemTime(BASE + 1_000);
++    await screen.rerender(<ClaveThroughput running outputTokens={40} threadKey="a" />);
++
++    const meter = screen.container.querySelector("[data-clave-throughput]");
++    expect(meter?.textContent).toContain("tok/s");
++    expect(meter?.textContent).toContain("40");
++    expect(meter?.getAttribute("data-running")).toBe("true");
++  });
++
++  it("forgets the measurement when the thread changes", async () => {
++    using _timers = fakeTimers();
++    vi.setSystemTime(BASE);
++    const screen = await render(<ClaveThroughput running outputTokens={0} threadKey="a" />);
++    vi.setSystemTime(BASE + 1_000);
++    await screen.rerender(<ClaveThroughput running outputTokens={40} threadKey="a" />);
++    expect(screen.container.querySelector("[data-clave-throughput]")).not.toBeNull();
++
++    await screen.rerender(<ClaveThroughput running={false} outputTokens={null} threadKey="b" />);
++    expect(screen.container.querySelector("[data-clave-throughput]")).toBeNull();
++  });
++});
+diff --git a/apps/web/src/components/chat/ClaveThroughput.tsx b/apps/web/src/components/chat/ClaveThroughput.tsx
+new file mode 100644
+index 00000000..735b5e66
+--- /dev/null
++++ b/apps/web/src/components/chat/ClaveThroughput.tsx
+@@ -0,0 +1,98 @@
++import { useGT } from "gt-react";
++import { useEffect, useRef, useState } from "react";
++import {
++  appendThroughputSample,
++  formatThroughput,
++  pruneThroughputSamples,
++  throughputTokensPerSecond,
++  type ThroughputSample,
++} from "../../claveThroughput";
++import { cn } from "../../lib/utils";
++
++/**
++ * Clave: how fast the model is writing, in the composer footer.
++ *
++ * It reads the slope of the output-token count the provider reports, so it
++ * works whether the provider streams counts or hands over a total at the end.
++ * While nothing runs it keeps the last measurement instead of an empty space,
++ * and it shows nothing at all when it has no measurement to stand on.
++ */
++export function ClaveThroughput({
++  running,
++  outputTokens,
++  threadKey,
++  className,
++}: {
++  readonly running: boolean;
++  readonly outputTokens: number | null;
++  /** Reset the measurement when the composer starts showing another thread. */
++  readonly threadKey?: string | null;
++  readonly className?: string;
++}) {
++  const gt = useGT();
++  const samplesRef = useRef<ThroughputSample[]>([]);
++  const [rate, setRate] = useState<number | null>(null);
++
++  // A different thread has its own tokens; a measurement from the last one would lie.
++  useEffect(() => {
++    samplesRef.current = [];
++    setRate(null);
++  }, [threadKey]);
++
++  // A new turn starts a new measurement, and it starts from zero tokens. Seeded here so a
++  // provider that only reports a total when the turn ends still has two points to read.
++  useEffect(() => {
++    if (!running) return;
++    samplesRef.current = [{ at: Date.now(), tokens: 0 }];
++    setRate(null);
++  }, [running]);
++
++  useEffect(() => {
++    if (!running || outputTokens === null) return;
++    const now = Date.now();
++    samplesRef.current = appendThroughputSample(samplesRef.current, {
++      at: now,
++      tokens: outputTokens,
++    });
++    const next = throughputTokensPerSecond(samplesRef.current);
++    if (next !== null) setRate(next);
++  }, [running, outputTokens]);
++
++  // The window has to slide even when the provider reports nothing for a while.
++  useEffect(() => {
++    if (!running) return;
++    const timer = window.setInterval(() => {
++      samplesRef.current = pruneThroughputSamples(samplesRef.current, Date.now());
++    }, 1_000);
++    return () => window.clearInterval(timer);
++  }, [running]);
++
++  if (rate === null) return null;
++
++  const value = formatThroughput(rate);
++  if (value === "") return null;
++
++  const tokens = outputTokens === null ? null : Math.round(outputTokens);
++  const rateDetail = gt`${{ rate: value }} tokens per second`;
++  const tokensDetail =
++    tokens === null ? null : gt`${{ tokens: tokens.toLocaleString() }} output tokens so far`;
++  const detail = [rateDetail, tokensDetail].filter(Boolean).join(", ");
++
++  return (
++    <span
++      data-clave-throughput
++      data-running={running ? "true" : "false"}
++      className={cn(
++        "inline-flex select-none items-center gap-1.5 px-1 text-[11px] leading-none text-muted-foreground",
++        !running && "opacity-70",
++        className,
++      )}
++      title={detail}
++      aria-label={detail}
++      role="img"
++    >
++      <span className="uppercase tracking-[0.08em]">tok/s</span>
++      <span className="tabular-nums">{value}</span>
 +    </span>
 +  );
 +}
